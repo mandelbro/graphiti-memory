@@ -158,6 +158,12 @@ class GraphitiLLMConfig(BaseModel):
                 )
             else:
                 # OpenAI setup - still use environment variables for API key
+                # Also preserve ollama_base_url from environment for consistency
+                # (even though we're not using Ollama, this prevents detection false positives)
+                ollama_base_url = config_loader.get_env_value(
+                    "OLLAMA_BASE_URL",
+                    "http://localhost:11434/v1",
+                )
                 return cls(
                     api_key=os.environ.get("OPENAI_API_KEY"),
                     model=model,
@@ -165,6 +171,7 @@ class GraphitiLLMConfig(BaseModel):
                     temperature=temperature,
                     max_tokens=max_tokens,
                     use_ollama=False,
+                    ollama_base_url=ollama_base_url,
                 )
 
     @classmethod

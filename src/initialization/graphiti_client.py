@@ -29,7 +29,7 @@ def _detect_ollama_configuration(config: "GraphitiConfig") -> bool:
     Detect if the configuration specifies Ollama usage.
 
     Uses multiple detection methods for robust identification:
-    1. Explicit use_ollama flag (primary method)
+    1. Explicit use_ollama flag (primary method - both True and False are respected)
     2. Base URL contains Ollama default port 11434 (fallback method)
     3. Various URL format handling (localhost, 127.0.0.1, etc.)
 
@@ -40,9 +40,14 @@ def _detect_ollama_configuration(config: "GraphitiConfig") -> bool:
         bool: True if Ollama configuration is detected, False otherwise
     """
     # Primary detection: explicit use_ollama flag
-    if hasattr(config.llm, "use_ollama") and config.llm.use_ollama:
-        logger.debug("Ollama detected via explicit use_ollama flag")
-        return True
+    # If explicitly set to False, respect that decision even if URL patterns match
+    if hasattr(config.llm, "use_ollama"):
+        if config.llm.use_ollama:
+            logger.debug("Ollama detected via explicit use_ollama=True flag")
+            return True
+        else:
+            logger.debug("Ollama explicitly disabled via use_ollama=False flag")
+            return False
 
     # Check for port 11434 in various URL formats
     ollama_patterns = [
