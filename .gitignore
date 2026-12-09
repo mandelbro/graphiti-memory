@@ -171,7 +171,13 @@ cache.db*
 .cursor/
 tasks/
 .claude/
-CLAUDE.md
+
+# claude-flow
+.claude-flow
+.hive-mind/sessions
+.swarm/
+ruvector.db
+.agents/skills/ruflo
 
 # Local configuration overrides
 *.local.yml
