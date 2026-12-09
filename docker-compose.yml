@@ -1,19 +1,4 @@
 services:
-  # Optional: Ollama service for LLM operations
-  # Uncomment and use this if you want to run Ollama in a container
-  # ollama:
-  #   image: ollama/ollama:latest
-  #   ports:
-  #     - "11434:11434"
-  #   volumes:
-  #     - ollama_data:/root/.ollama
-  #   healthcheck:
-  #     test: ["CMD", "curl", "-f", "http://localhost:11434/v1/models"]
-  #     interval: 30s
-  #     timeout: 10s
-  #     retries: 3
-  #     start_period: 60s
-
   neo4j:
     image: neo4j:5.26.0
     ports:
