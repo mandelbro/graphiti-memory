@@ -1,6 +1,6 @@
 # Spec: Embedder Profiles and Embedding Migration
 
-- **Status**: Draft 4. Zod round 3 approved it with concerns, and its F1–F5 and nits are applied. It is awaiting user ratification. Revision history is in Appendix A.
+- **Status**: Ratified on 2026-12-11 (Draft 4). Zod round 3 approved it with concerns, and its F1–F5 and nits are applied. Implementation starts after PR #5 merges. Revision history is in Appendix A.
 - **Depends on**: `docs/discovery/independent-llm-embedder-providers.md` (Revision 4), which lands first. Its D9 dimension check was removed in favor of this spec.
 - **Target**: move every existing group from OpenAI `text-embedding-3-large` (truncated to 1024) to local Ollama `qwen3-embedding:0.6b`, with the dimension explicitly 1024.
 - **New files**:
