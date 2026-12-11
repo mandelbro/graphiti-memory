@@ -151,7 +151,9 @@ class TestConfigErrorHandling:
                     config = GraphitiLLMConfig.from_yaml_and_env()
 
                     assert config.use_ollama is True
-                    assert config.ollama_llm_model == "deepseek-r1:7b"  # Default value
+                    assert (
+                        config.ollama_llm_model == "gemma4:12b"
+                    )  # DEFAULT_OLLAMA_LLM_MODEL
 
             finally:
                 config_loader.config_dir = original_config_dir

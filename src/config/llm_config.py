@@ -13,7 +13,11 @@ from openai import AsyncAzureOpenAI
 from pydantic import BaseModel, Field
 
 from src.config_loader import config_loader
-from src.ollama_client import OllamaClient
+from src.ollama_client import (
+    DEFAULT_OLLAMA_LLM_MODEL,
+    DEFAULT_REQUEST_TIMEOUT,
+    OllamaClient,
+)
 from src.utils.auth_utils import create_azure_credential_token_provider
 
 # Get logger for this module
@@ -42,8 +46,9 @@ class GraphitiLLMConfig(BaseModel):
     # Ollama configuration
     use_ollama: bool = True  # Default to Ollama
     ollama_base_url: str = "http://localhost:11434/v1"
-    ollama_llm_model: str = DEFAULT_LLM_MODEL
+    ollama_llm_model: str = DEFAULT_OLLAMA_LLM_MODEL
     ollama_model_parameters: dict[str, Any] = Field(default_factory=dict)
+    ollama_request_timeout: float = DEFAULT_REQUEST_TIMEOUT
 
     @classmethod
     def from_yaml_and_env(cls) -> "GraphitiLLMConfig":
@@ -68,7 +73,7 @@ class GraphitiLLMConfig(BaseModel):
                 llm_config.get("base_url", "http://localhost:11434/v1"),
             )
             ollama_llm_model = config_loader.get_env_value(
-                "OLLAMA_LLM_MODEL", llm_config.get("model", DEFAULT_LLM_MODEL)
+                "OLLAMA_LLM_MODEL", llm_config.get("model", DEFAULT_OLLAMA_LLM_MODEL)
             )
             temperature = config_loader.get_env_value(
                 "LLM_TEMPERATURE", llm_config.get("temperature", 0.0), float
@@ -90,6 +95,9 @@ class GraphitiLLMConfig(BaseModel):
                 ollama_base_url=ollama_base_url,
                 ollama_llm_model=ollama_llm_model,
                 ollama_model_parameters=ollama_model_parameters,
+                ollama_request_timeout=float(
+                    llm_config.get("request_timeout", DEFAULT_REQUEST_TIMEOUT)
+                ),
             )
         else:
             # Load OpenAI or Azure OpenAI configuration
@@ -185,7 +193,16 @@ class GraphitiLLMConfig(BaseModel):
             ollama_base_url = os.environ.get(
                 "OLLAMA_BASE_URL", "http://localhost:11434/v1"
             )
-            ollama_llm_model = os.environ.get("OLLAMA_LLM_MODEL", DEFAULT_LLM_MODEL)
+            ollama_llm_model = os.environ.get(
+                "OLLAMA_LLM_MODEL", DEFAULT_OLLAMA_LLM_MODEL
+            )
+            try:
+                yaml_llm = config_loader.load_provider_config("ollama").get("llm", {})
+            except Exception as e:
+                logger.warning(
+                    f"Failed to load Ollama YAML configuration ({type(e).__name__}): {e}"
+                )
+                yaml_llm = {}
 
             return cls(
                 api_key="abc",  # Ollama doesn't require a real API key
@@ -196,6 +213,10 @@ class GraphitiLLMConfig(BaseModel):
                 use_ollama=True,
                 ollama_base_url=ollama_base_url,
                 ollama_llm_model=ollama_llm_model,
+                ollama_model_parameters=yaml_llm.get("model_parameters", {}),
+                ollama_request_timeout=float(
+                    yaml_llm.get("request_timeout", DEFAULT_REQUEST_TIMEOUT)
+                ),
             )
 
         # OpenAI/Azure OpenAI configuration (existing logic)
@@ -331,7 +352,9 @@ class GraphitiLLMConfig(BaseModel):
                 base_url=self.ollama_base_url,
             )
             return OllamaClient(
-                config=llm_client_config, model_parameters=self.ollama_model_parameters
+                config=llm_client_config,
+                model_parameters=self.ollama_model_parameters,
+                request_timeout=self.ollama_request_timeout,
             )
 
         if self.azure_openai_endpoint is not None:

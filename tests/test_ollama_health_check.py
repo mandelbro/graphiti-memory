@@ -74,8 +74,8 @@ class TestOllamaHealthCheck:
             is_healthy, message = await ollama_client.check_health()
 
             assert is_healthy is True
-            assert "healthy and accessible" in message
-            assert "http://localhost:11434/v1" in message
+            assert "Ollama server at http://localhost:11434 is healthy" in message
+            assert "/v1" not in message
 
             # Verify the call was made correctly
             mock_client.get.assert_called_once_with(
@@ -158,7 +158,7 @@ class TestOllamaHealthCheck:
             assert mock_client.get.call_count == 1
 
             # Verify cache contains the result
-            cache_key = f"health_{ollama_client.ollama_base_url}"
+            cache_key = f"health_{ollama_client.ollama_root}"
             assert cache_key in ollama_client._health_validator._health_check_cache
 
     @pytest.mark.asyncio
@@ -179,7 +179,7 @@ class TestOllamaHealthCheck:
             await ollama_client.check_health()
 
             # Manually expire the cache by setting an old timestamp
-            cache_key = f"health_{ollama_client.ollama_base_url}"
+            cache_key = f"health_{ollama_client.ollama_root}"
             if cache_key in ollama_client._health_validator._health_check_cache:
                 result, _ = ollama_client._health_validator._health_check_cache[
                     cache_key
@@ -233,7 +233,7 @@ class TestOllamaHealthCheck:
 
             await ollama_client.check_health()
 
-            # Verify the URL construction removes /v1 and adds /api/tags
+            # Verify the client normalizes /v1 away; validator adds /api/tags
             expected_url = "http://localhost:11434/api/tags"
             mock_client.get.assert_called_once_with(expected_url, timeout=1.0)
 
@@ -285,7 +285,8 @@ class TestOllamaHealthCheck:
             is_healthy, message = await client.check_health()
 
             assert is_healthy is True
-            assert "http://custom-ollama:8080/v1" in message
+            assert "Ollama server at http://custom-ollama:8080 is healthy" in message
+            assert "/v1" not in message
 
             # Verify URL construction for custom base URL
             expected_url = "http://custom-ollama:8080/api/tags"
