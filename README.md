@@ -121,7 +121,7 @@ The server will automatically connect to Ollama at `http://localhost:11434/v1` a
 
 If you prefer to use OpenAI instead of Ollama:
 
-1. Set the environment variable: `USE_OLLAMA=false`
+1. Select OpenAI for each role: `LLM_PROVIDER=openai` and `EMBEDDER_PROVIDER=openai` (the two roles are independent; see [Provider selection](#provider-selection-per-role))
 2. Configure your OpenAI API key: `OPENAI_API_KEY=your_api_key_here`
 3. Optionally customize the models using `MODEL_NAME` and `SMALL_MODEL_NAME` environment variables
 
@@ -189,7 +189,8 @@ To use OpenAI instead of Ollama in Docker:
 
 1. **Create a `.env` file** with your OpenAI configuration:
    ```bash
-   USE_OLLAMA=false
+   LLM_PROVIDER=openai
+   EMBEDDER_PROVIDER=openai
    OPENAI_API_KEY=your_openai_api_key_here
    MODEL_NAME=gpt-4o-mini
    ```
@@ -278,8 +279,37 @@ The server uses the following environment variables:
 
 The server now defaults to using **Ollama** for LLM operations and embeddings. You can configure it using these environment variables:
 
+#### Provider selection (per role)
+
+The LLM (entity and fact extraction) and the embedder (search vectors) pick their provider independently. For example, run extraction on OpenAI and embeddings on local Ollama.
+
+Precedence per role, highest first:
+
+1. CLI flag (`--llm-provider`, `--embedder-provider`)
+2. Env var (`LLM_PROVIDER`, `EMBEDDER_PROVIDER`; an empty value counts as unset)
+3. `config/models.local.yml`, then `config/models.yml` (`llm.provider` / `embedder.provider`). The committed `models.yml` sets nothing; put your choice in the gitignored `models.local.yml`.
+4. The deprecated `USE_OLLAMA` / `--use-ollama` alias (logs one deprecation warning). `true` selects `ollama`; any other value selects `azure_openai` when that role's Azure endpoint is set, otherwise `openai`.
+5. Default: `ollama`
+
+```yaml
+# config/models.local.yml
+llm:
+  provider: openai
+embedder:
+  provider: ollama
+```
+
+Each provider's settings stay in `config/providers/<provider>.yml` (`llm:` and `embedder:` sections), with `*.local.yml` overrides.
+
+- **`base_url`** (`openai` roles): set a gateway in the provider YAML. `OPENAI_BASE_URL` still wins when both are set (a conflict is logged), and the resolved URL is logged at startup (never the key).
+- **`dimension`** (embedder): truncates vectors to that size. For `openai`, unset means `EMBEDDING_DIM`, else 1024 (the previous behavior). For `azure_openai`, unset means native length. For `ollama`, `OLLAMA_EMBEDDING_DIM` and `--ollama-embedding-dim` still win over YAML (default 768). **Do not switch the embedder (provider, model or dimension) on a group that already has vectors**; vectors from different embedders are not comparable, and a matching dimension does not make them compatible. Re-embedding support is tracked in `docs/discovery/embedding-migration.md`.
+- **`ca_bundle`** (`openai` and `azure_openai` roles): path to a PEM file or CA directory for a gateway behind a corporate CA. Use an **absolute path**: relative paths resolve against the process working directory (`/app` in Docker). Verification is never disabled. `ca_bundle` on an `ollama` role is an error.
+- **Credentials are checked at startup:** an `openai` role needs a real `OPENAI_API_KEY` (the Docker placeholder `abc` is rejected), and an `azure_openai` role needs its endpoint, deployment name, and an API key or managed identity.
+- **Docker:** `config/` is baked into the image, so editing `models.local.yml` or a provider `*.local.yml` needs a rebuild (`docker compose -f docker-compose.local.yml build graphiti-mcp-<group>`; `just start` does not rebuild). Env vars set via `.env` do not.
+- **Personal `docker-compose.local.yml`:** replace `USE_OLLAMA: ${USE_OLLAMA:-true}` with `LLM_PROVIDER: ${LLM_PROVIDER:-}` and `EMBEDDER_PROVIDER: ${EMBEDDER_PROVIDER:-}` (see `docker-compose.local.example.yml`). The old line keeps working through the alias, with one deprecation warning per container.
+
 #### Ollama Configuration (Default)
-- `USE_OLLAMA`: Use Ollama for LLM and embeddings (default: `true`)
+- `LLM_PROVIDER` / `EMBEDDER_PROVIDER`: provider per role, one of `ollama` (default), `openai`, `azure_openai`. See [Provider selection](#provider-selection-per-role). `USE_OLLAMA` is deprecated.
 - `OLLAMA_BASE_URL`: Ollama base URL (default: `http://localhost:11434/v1`)
 - `OLLAMA_LLM_MODEL`: Ollama LLM model name (default: `gemma4:12b`)
 - `OLLAMA_EMBEDDING_MODEL`: Ollama embedding model name (default: `nomic-embed-text`)
@@ -289,16 +319,16 @@ The server now defaults to using **Ollama** for LLM operations and embeddings. Y
 **Ollama Model Parameters:** You can now configure Ollama-specific model parameters like `num_ctx`, `top_p`, `repeat_penalty`, etc. using YAML configuration files. This provides fine-grained control over model behavior that wasn't previously available through environment variables alone.
 
 #### OpenAI Configuration (Alternative)
-To use OpenAI instead of Ollama, set `USE_OLLAMA=false` and configure:
+To use OpenAI for a role, set that role's provider to `openai` (`LLM_PROVIDER=openai` and/or `EMBEDDER_PROVIDER=openai`) and configure:
 - `OPENAI_API_KEY`: OpenAI API key (required for LLM operations)
-- `OPENAI_BASE_URL`: Optional base URL for OpenAI API
+- `OPENAI_BASE_URL`: Optional base URL for OpenAI API (overrides a YAML `base_url`)
 - `MODEL_NAME`: OpenAI model name to use for LLM operations (default: `gpt-4.1-mini`)
 - `SMALL_MODEL_NAME`: OpenAI model name to use for smaller LLM operations (default: `gpt-4.1-nano`)
 - `LLM_TEMPERATURE`: Temperature for LLM responses (0.0-2.0)
 - `LLM_MAX_TOKENS`: Maximum tokens for LLM responses (default: `8192`)
 
 #### Azure OpenAI Configuration (Alternative)
-To use Azure OpenAI, set `USE_OLLAMA=false` and configure:
+To use Azure OpenAI for a role, set that role's provider to `azure_openai` and configure:
 - `AZURE_OPENAI_ENDPOINT`: Azure OpenAI LLM endpoint URL
 - `AZURE_OPENAI_DEPLOYMENT_NAME`: Azure OpenAI LLM deployment name
 - `AZURE_OPENAI_API_VERSION`: Azure OpenAI LLM API version
@@ -342,7 +372,8 @@ Available arguments:
 - `--use-custom-entities`: Enable entity extraction using the predefined ENTITY_TYPES
 
 #### Ollama Configuration Arguments
-- `--use-ollama`: Use Ollama for LLM and embeddings (default: true)
+- `--llm-provider {ollama,openai,azure_openai}` / `--embedder-provider {ollama,openai,azure_openai}`: provider per role
+- `--use-ollama`: **Deprecated** alias; `true` selects Ollama for both roles, any other value selects OpenAI (or Azure when an Azure endpoint is set)
 - `--ollama-base-url`: Ollama base URL (default: http://localhost:11434/v1)
 - `--ollama-llm-model`: Ollama LLM model name (default: gemma4:12b)
 - `--ollama-embedding-model`: Ollama embedding model name (default: nomic-embed-text)
@@ -360,7 +391,8 @@ The Graphiti MCP server provides flexible configuration options for Ollama model
 uv run src/graphiti_mcp_server.py
 
 # Or explicitly set in .env file:
-# USE_OLLAMA=true
+# LLM_PROVIDER=ollama
+# EMBEDDER_PROVIDER=ollama
 # OLLAMA_LLM_MODEL=gemma4:12b
 # OLLAMA_EMBEDDING_MODEL=nomic-embed-text
 ```
@@ -645,7 +677,8 @@ To use the Graphiti MCP server with an MCP-compatible client, configure it to co
         "NEO4J_URI": "bolt://localhost:7687",
         "NEO4J_USER": "neo4j",
         "NEO4J_PASSWORD": "password",
-        "USE_OLLAMA": "false",
+        "LLM_PROVIDER": "openai",
+        "EMBEDDER_PROVIDER": "openai",
         "OPENAI_API_KEY": "sk-XXXXXXXX",
         "MODEL_NAME": "gpt-4.1-mini"
       }
@@ -781,7 +814,7 @@ The Graphiti MCP Server container uses the SSE MCP transport. Claude Desktop doe
 - Ensure Ollama is installed and running: `ollama serve`
 - Check that required models are pulled: `ollama list`
 - Verify Ollama server is accessible: `curl http://localhost:11434/v1/models`
-- Check your `.env` file has `USE_OLLAMA=true` (default)
+- Check that `LLM_PROVIDER` / `EMBEDDER_PROVIDER` are unset or `ollama` (the default), and that `USE_OLLAMA` (deprecated) is not `false`
 
 **Model not found errors:**
 - Pull the required model: `ollama pull <model-name>`
