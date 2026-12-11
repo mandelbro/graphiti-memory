@@ -76,7 +76,7 @@ class TestGraphitiPipelineIntegration:
             ),
             llm=GraphitiLLMConfig(
                 model="gpt-oss:latest",
-                use_ollama=True,
+                provider="ollama",
                 ollama_base_url=os.getenv(
                     "TEST_OLLAMA_URL", "http://localhost:11434/v1"
                 ),

@@ -44,25 +44,14 @@ class GraphitiConfig(BaseModel):
     @classmethod
     def from_cli_and_env(cls, args: argparse.Namespace) -> "GraphitiConfig":
         """Create configuration from CLI arguments, falling back to YAML and environment variables."""
-        # Start with YAML and environment configuration
-        config = cls.from_yaml_and_env()
-
-        # Apply CLI overrides
-        if args.group_id:
-            config.group_id = args.group_id
-        else:
-            config.group_id = "default"
-
-        config.use_custom_entities = args.use_custom_entities
-        config.destroy_graph = args.destroy_graph
-
-        # Update LLM config using CLI args
-        config.llm = GraphitiLLMConfig.from_cli_and_env(args)
-
-        # Update embedder config using CLI args
-        config.embedder = GraphitiEmbedderConfig.from_cli_and_env(args)
-
-        return config
+        return cls(
+            llm=GraphitiLLMConfig.from_cli_and_env(args),
+            embedder=GraphitiEmbedderConfig.from_cli_and_env(args),
+            neo4j=Neo4jConfig.from_env(),
+            group_id=args.group_id or "default",
+            use_custom_entities=args.use_custom_entities,
+            destroy_graph=args.destroy_graph,
+        )
 
 
 class MCPConfig(BaseModel):

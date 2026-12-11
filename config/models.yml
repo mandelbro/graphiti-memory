@@ -1,0 +1,12 @@
+# Provider selector for the LLM and embedder roles.
+#
+# This committed file intentionally sets NO values; it only documents the keys.
+# Set them in config/models.local.yml (gitignored), via env vars
+# (LLM_PROVIDER / EMBEDDER_PROVIDER) or CLI flags (--llm-provider / --embedder-provider).
+# Precedence per role: CLI flag > env var > models.local.yml > models.yml > legacy
+# USE_OLLAMA alias > default "ollama".
+#
+# llm:
+#   provider: ollama        # ollama | openai | azure_openai
+# embedder:
+#   provider: ollama        # ollama | openai | azure_openai

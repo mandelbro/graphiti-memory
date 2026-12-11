@@ -36,4 +36,5 @@ llm:
 embedder:
   # Basic embedder configuration
   model: "text-embedding-3-small"
-  dimension: 1536
+  # Truncate vectors to this size. Unset keeps native length (no truncation).
+  # dimension: 1536

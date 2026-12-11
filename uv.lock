@@ -1067,6 +1067,7 @@ dependencies = [
 [package.optional-dependencies]
 dev = [
     { name = "black" },
+    { name = "cryptography" },
     { name = "mypy" },
     { name = "pyright" },
     { name = "pytest" },
@@ -1089,6 +1090,7 @@ requires-dist = [
     { name = "aiohttp", specifier = ">=3.12.15" },
     { name = "azure-identity", specifier = ">=1.24.0" },
     { name = "black", marker = "extra == 'dev'", specifier = ">=25.1.0" },
+    { name = "cryptography", marker = "extra == 'dev'", specifier = ">=46.0.2" },
     { name = "fastapi", specifier = ">=0.116.1" },
     { name = "graphiti-core", specifier = ">=0.32.1,<0.33" },
     { name = "httpx", specifier = ">=0.28.1" },

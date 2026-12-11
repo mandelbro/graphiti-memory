@@ -72,6 +72,10 @@ class ConfigLoader:
         try:
             with open(full_path, encoding="utf-8") as file:
                 config = yaml.safe_load(file)
+                if config is None:
+                    # Comment-only or empty file: intentionally empty, not malformed.
+                    logger.debug(f"Configuration file {full_path} is empty")
+                    return {}
                 # Ensure we always return a dictionary
                 if not isinstance(config, dict):
                     logger.warning(
