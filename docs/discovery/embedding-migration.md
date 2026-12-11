@@ -1,6 +1,6 @@
 # Spec: Embedder Profiles and Embedding Migration
 
-- **Status**: Ratified on 2026-12-11 (Draft 4). Zod round 3 approved it with concerns, and its F1–F5 and nits are applied. Implementation starts after PR #5 merges. Revision history is in Appendix A.
+- **Status**: Ratified on 2026-12-11 (Draft 4). Zod round 3 approved it with concerns, and its F1–F5 and nits are applied. Revision 5 (2026-12-11, user decision) adds the default-embedder switch as Batch 8. Revision history is in Appendix A.
 - **Depends on**: `docs/discovery/independent-llm-embedder-providers.md` (Revision 4), which lands first. Its D9 dimension check was removed in favor of this spec.
 - **Target**: move every existing group from OpenAI `text-embedding-3-large` (truncated to 1024) to local Ollama `qwen3-embedding:0.6b`, with the dimension explicitly 1024.
 - **New files**:
@@ -169,6 +169,12 @@ Additionally:
 - **Provider:** recorded, never compared.
 - **Normalization** doesn't depend on provider: strip whitespace, lowercase, and drop a trailing `:latest`.
 - **Variants:** `qwen3-embedding:0.6b` is not `qwen3-embedding:0.6b-q8_0`. `stamp --force` is the explicit override.
+- **The dimension must be explicit (Revision 6).** `azure_openai` treats a missing `dimension` as the model's native length, which isn't known without an embed call. `identity_from_config` raises E17 instead of guessing or probing. Config load fails with E17 when the resolved embedder has no dimension, so the server never starts with an unknown identity. Ollama and OpenAI always resolve a dimension (code default or YAML), so only `azure_openai` without `dimension` is affected, which in practice is every Azure embedder user, because the shipped `azure_openai.yml` leaves it commented out.
+  - **Supersedes** the providers spec's "Azure keeps native length" rulings (`independent-llm-embedder-providers.md`, the `azure_openai` dimension row and the Zod N2 bullet in its dimension section, and the `azure_openai.yml embedder.dimension` row of its behavior-change table).
+  - **Where:** both loaders, `GraphitiEmbedderConfig.from_yaml_and_env` and `from_cli_and_env`, after CLI overrides are applied.
+  - **Value to set:** the model's **native** length (1536 for `text-embedding-3-small`, 3072 for `text-embedding-3-large`). Existing Azure groups hold native-length vectors; truncating to the native length changes nothing, and it is the only value under which `stamp --from-config` passes. The E17 message and the README say this.
+  - **Dead branch:** with E17, Azure always has a dimension, so the `embedding_dim is None` → `AzureOpenAIEmbedderClient` branch in `create_client` and its test in `tests/test_provider_clients.py` are removed; Azure is always built as `OpenAIEmbedder` over `AsyncAzureOpenAI`.
+  - **Shipped YAML:** `config/providers/azure_openai.yml` keeps `dimension` commented out (a committed value would be wrong for one of the two models) and its comment changes to "required; set it to the model's native length".
 
 **D3. Group state.** The state comes from the profile plus one existence query (any `Entity` with `name_embedding` or `RELATES_TO` with `fact_embedding` in the group). The size probe runs only for `status --probe` and `stamp`.
 
@@ -363,6 +369,7 @@ RETURN p, created, has_entity_vecs OR count(r) > 0 AS has_vectors
 | E14 | CLI usage error, or a write without `--yes` | Exit 2 |
 | E15 | A Community node exists in the group | `migrate` refuses, naming the count |
 | E16 | A fenced transaction returns zero rows | `Superseded`; nothing more is written; exit 1 |
+| E17 | The resolved embedder has no dimension (`azure_openai` without `dimension`) | Config load fails naming the provider and telling the user to set `embedder.dimension` in `config/providers/azure_openai.local.yml` to the model's native length (1536 for `-3-small`, 3072 for `-3-large`); nothing starts |
 
 ## 5. Test Plan
 
@@ -377,6 +384,7 @@ The priority categories are **failure** (crash, resume, embedder errors) and **c
 2. Normalization: `nomic-embed-text` equals `NOMIC-embed-text:latest `, and `qwen3-embedding:0.6b` is not `…-q8_0`.
 3. All six states are derived (parametrized). `migrating` versus `stalled` is decided by `lease_until` against the `$now` override.
 4. Key regression: `unverified` at stored 1024 with configured 1024 stays `unverified`.
+4a. **E17 (Revision 6):** `identity_from_config` on an `azure_openai` config with `embedding_dim=None` raises E17. Each real loader (`from_yaml_and_env`, `from_cli_and_env`) given an Azure config with no `dimension` fails with a message naming `embedder.dimension` and "native length".
 
 ### Batch 2: storage isolation (D1) *(neo4j)*
 5. With shadows present, `EntityNode.get_by_uuid(...).attributes`, `EntityEdge.get_by_uuid(...).attributes` and graphiti `search_()` results contain no key containing `_embedding`.
@@ -433,6 +441,12 @@ The priority categories are **failure** (crash, resume, embedder errors) and **c
 39. The CLI prints the identity and the Neo4j URI, but never secrets. Writes without `--yes` exit 2. `migrate --dry-run` and `stamp --dry-run` issue only reads, apart from the embed calls for sampling.
 40. `--group` together with `--all`, or neither, exits 2.
 
+### Batch 8: default embedder switch (Revision 5)
+Lands last, after the guard exists, because it changes what an unconfigured install embeds with. A group written by the old default (`nomic-embed-text` at 768) then reads as `unverified` or `mismatch` and is protected by D4 and D11.
+41. With no `ollama.local.yml`, no CLI flag and no `OLLAMA_EMBEDDING_*` env var, the resolved Ollama embedder is `qwen3-embedding:0.6b` with dimension 1024, both from the code defaults and from the shipped `config/providers/ollama.yml`.
+42. The shipped `ollama.yml` has no `embedder.model_parameters`: the embedder goes through graphiti's OpenAI-compatible client on `/v1/embeddings` and never reads them, so the key misleads.
+43. Docs and example configs (`README.md`, `CLAUDE.md`, `config/README.md`, `docker-compose.yml`, `docker-compose.local.example.yml`) name `qwen3-embedding:0.6b` at 1024 as the default, and say that groups embedded with another model need `graphiti-memory-embeddings migrate`. Checked by review, not by a test.
+
 ### Outcome check (manual, with the user)
 0. **Preconditions:**
    - the providers spec is merged;
@@ -449,7 +463,6 @@ The priority categories are **failure** (crash, resume, embedder errors) and **c
 ## 6. Out of Scope
 
 - **qwen3 query instruction prefixes**, measured separately (user decision).
-- **Changing the default Ollama embedder** from `nomic-embed-text`.
 - **Post-swap rollback to the old vectors.** Migrating back replaces it.
 - **Ollama digest tracking.** Identity is by name.
 - **Cross-group parallel migration.** Also **Neo4j VECTOR indexes**: none exist, and if graphiti adds them, the swap must rebuild them.
@@ -481,3 +494,10 @@ The priority categories are **failure** (crash, resume, embedder errors) and **c
 - F4: the sample check covers entities and facts, and refuses with zero samples.
 - F5: `stamp --dry-run`.
 - N1–N4.
+
+**Revision 5 (2026-12-11, user decision, after ratification):**
+- The default Ollama embedder changes from `nomic-embed-text` (768) to `qwen3-embedding:0.6b` (1024) in this PR, as Batch 8 (tests 41–43). It was out of scope in Draft 4.
+- The unused `embedder.model_parameters` block is removed from the shipped `ollama.yml`.
+
+**Revision 6 (2026-12-11, lead decision at the Batch 1 red gate, Zod finding):**
+- D2: the dimension must be explicit. An `azure_openai` embedder without `dimension` fails config load with E17 (new), and test 4a covers it. This reverses the providers spec's ratified "Azure keeps native length" ruling (Zod review of Revision 6: approve with concerns, all five applied). Changed files add `config/providers/azure_openai.yml` (comment only), `src/config/embedder_config.py` and `tests/test_provider_clients.py`. Chosen over a startup probe (adds a network call and a failure mode at boot) and a native-size table (a deployment name isn't a model name).
