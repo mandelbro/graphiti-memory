@@ -682,7 +682,7 @@ The Graphiti MCP server exposes the following tools:
 - `delete_episode`: Delete an episode from the knowledge graph
 - `get_entity_edge`: Get an entity edge by its UUID
 - `get_episodes`: Get the most recent episodes for a specific group
-- `clear_graph`: Clear all data from the knowledge graph and rebuild indices
+- `clear_graph`: Delete all data for one `group_id` (defaults to the server's group); other groups are never touched
 - `get_status`: Get the status of the Graphiti MCP server and Neo4j connection
 
 ## Working with JSON Data

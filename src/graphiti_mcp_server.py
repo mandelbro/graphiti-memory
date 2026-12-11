@@ -168,8 +168,9 @@ async def get_episodes(
 
 
 @mcp.tool()
-async def clear_graph() -> SuccessResponse | ErrorResponse:
-    return await tools_clear_graph()
+async def clear_graph(group_id: str | None = None) -> SuccessResponse | ErrorResponse:
+    """Delete all data for one group_id (defaults to the server's group). Never clears other groups."""
+    return await tools_clear_graph(group_id)
 
 
 @mcp.resource("http://graphiti/status")
