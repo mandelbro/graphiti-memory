@@ -330,6 +330,7 @@ RETURN p, created, has_entity_vecs OR count(r) > 0 AS has_vectors
 **D11. Search fallback.**
 - **Config:** a deep copy of the recipe with only BM25 methods. The reranker is kept, unless it is MMR or cross-encoder, which become RRF. The fallback never calls the embedder.
 - **Multi-group calls:** if any group is not `match` or `new`, the whole call falls back, and the notice lists every such group.
+- **Scope checked (Revision 7):** the guard checks the groups the call actually searches, after the tool resolves `group_ids`. `None` becomes `[config.group_id]` when the server has a default group, so another group's state never affects that server's searches. `[]` (or `None` with no default group) searches every group, so every group in the database is checked; test 11 assumes no default group.
 - **Notice:** attached on every return path.
 - **`search_memory_facts`** switches from `client.search()` to `client.search_()` with an explicit `EDGE_HYBRID_SEARCH_RRF` (or `_NODE_DISTANCE`) config, so both tools build their config through one function.
 
@@ -395,7 +396,7 @@ The priority categories are **failure** (crash, resume, embedder errors) and **c
 8. The D4 table, parametrized over every cell for `add_memory`, deletes, `clear_graph`, `stamp`, `migrate` (including `--takeover` on `migrating` and a retarget on `stalled`) and `abort`, gives the listed outcome.
 9. Search on `mismatch` uses a BM25-only config, never calls `embedder.create`, and returns a notice starting `Tell the user:`.
 10. A notice is present on zero BM25 results and when the search raises.
-11. `group_ids=[]` and `None`, with one `unverified` group in the DB, both fall back.
+11. `group_ids=[]`, and `None` on a server with no default `group_id`, with one `unverified` group in the DB, both fall back. With a default `group_id` that is `match`, `None` does not fall back (Revision 7).
 12. `[match, unverified]` falls back, and the notice lists only the `unverified` group.
 13. A guard that raises gives BM25 plus refused writes and a WARNING (E11).
 14. Two calls within 30 s make one round trip, and `invalidate` forces a re-read.
@@ -501,3 +502,6 @@ Lands last, after the guard exists, because it changes what an unconfigured inst
 
 **Revision 6 (2026-12-11, lead decision at the Batch 1 red gate, Zod finding):**
 - D2: the dimension must be explicit. An `azure_openai` embedder without `dimension` fails config load with E17 (new), and test 4a covers it. This reverses the providers spec's ratified "Azure keeps native length" ruling (Zod review of Revision 6: approve with concerns, all five applied). Changed files add `config/providers/azure_openai.yml` (comment only), `src/config/embedder_config.py` and `tests/test_provider_clients.py`. Chosen over a startup probe (adds a network call and a failure mode at boot) and a native-size table (a deployment name isn't a model name).
+
+**Revision 7 (2026-12-11, lead decision at the Batch 3a red gate, raised by Ada):**
+- D11 and test 11: the guard checks the groups a call actually searches, after `group_ids` resolution, so a server's default group isn't put on keyword-only search by another group's state.
