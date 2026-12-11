@@ -8,6 +8,8 @@ services:
     volumes:
       # Mount source code for live development
       - ./src:/app/src:ro
+      # Mount provider/model YAML so config edits apply without a rebuild
+      - ./config:/app/config:ro
       # Mount pyproject.toml and uv.lock for dependency changes
       - ./pyproject.toml:/app/pyproject.toml:ro
       - ./uv.lock:/app/uv.lock:ro
