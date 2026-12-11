@@ -59,8 +59,9 @@ def payload(result):
         return {"_text": text}
 
 
-def items(response, key):
-    return response.get(key, []) if isinstance(response, dict) else response
+def items(response, key) -> list:
+    found = response.get(key, []) if isinstance(response, dict) else response
+    return found if isinstance(found, list) else []
 
 
 async def ingest_and_search() -> tuple[list, list, float]:
@@ -132,7 +133,8 @@ async def ingest_and_search() -> tuple[list, list, float]:
 
 async def delete_group() -> int:
     creds = dotenv_values(REPO / ".env")
-    user, password = creds.get("NEO4J_USER", "neo4j"), creds.get("NEO4J_PASSWORD")
+    user = creds.get("NEO4J_USER") or "neo4j"
+    password = creds.get("NEO4J_PASSWORD") or ""
     driver = Neo4jDriver(NEO4J_URI, user, password)
     await clear_data(driver, group_ids=[GROUP])
     await driver.close()
