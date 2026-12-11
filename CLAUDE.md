@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-MCP server (`montesmakes.graphiti-memory` on PyPI) that exposes [graphiti-core](https://github.com/getzep/graphiti) temporal knowledge graphs as agent memory. Backed by Neo4j (5.26+); LLM + embeddings default to **Ollama** (`deepseek-r1:7b`, `nomic-embed-text`), with OpenAI / Azure OpenAI as alternatives. Python 3.10+ (tooling targets 3.13), managed with `uv`.
+MCP server (`montesmakes.graphiti-memory` on PyPI) that exposes [graphiti-core](https://github.com/getzep/graphiti) temporal knowledge graphs as agent memory. Backed by Neo4j (5.26+); LLM + embeddings default to **Ollama** (`gemma4:12b`, `nomic-embed-text`), with OpenAI / Azure OpenAI as alternatives. Python 3.10+ (tooling targets 3.13), managed with `uv`.
 
 ## Commands
 
@@ -47,7 +47,7 @@ just logs|stop|restart <group_id>
 - Everything else (Neo4j, server, secrets like `OPENAI_API_KEY`, `NEO4J_*`): defaults → YAML → env vars → CLI.
 - `config/README.md` documents the YAML schema and supported Ollama `model_parameters`.
 
-**Ollama integration** — `src/ollama_client.py` (`OllamaClient`, subclass of graphiti's `BaseOpenAIClient`) uses Ollama's native API via `httpx` so `model_parameters` (e.g. `num_ctx`) pass through; `utils/ollama_response_converter.py` adapts responses to graphiti's expected structured output; `utils/ollama_health_validator.py` checks server/model availability. `graphiti_client._detect_ollama_configuration` decides the provider: an explicit `use_ollama` flag (True **or** False) wins; the `:11434` URL check is only a fallback. When using Ollama, a dummy cross-encoder is installed because graphiti's reranker otherwise requires OpenAI (hence the dummy `OPENAI_API_KEY` in Docker configs).
+**Ollama integration** — `src/ollama_client.py` (`OllamaClient`, subclass of graphiti's `LLMClient`) calls Ollama's native `/api/chat` via `httpx`, sends the response schema as `format`, and passes `model_parameters` (e.g. `num_ctx`) as `options` (spec: `docs/discovery/ollama-native-chat-client.md`); `utils/ollama_health_validator.py` checks server/model availability. `graphiti_client._detect_ollama_configuration` decides the provider: an explicit `use_ollama` flag (True **or** False) wins; the `:11434` URL check is only a fallback. When using Ollama, a dummy cross-encoder is installed because graphiti's reranker otherwise requires OpenAI (hence the dummy `OPENAI_API_KEY` in Docker configs).
 
 **Custom entity types** — `src/models/entity_types.py` defines `Preference`, `Procedure`, `Requirement` (`ENTITY_TYPES`), used only when `--use-custom-entities` is set.
 

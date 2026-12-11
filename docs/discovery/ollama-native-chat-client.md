@@ -372,3 +372,17 @@ Start the server with `--transport stdio` against local Ollama (`gemma4:12b`) an
 - **Model quality tuning** (gemma's merged facts and duplicate edges). Revisit with longer episodes after this lands.
 - **Docs:** the stale README Docker "Option 2" and the `.env` host-vs-container `NEO4J_URI` note are tracked separately.
 - **Live-Neo4j integration tests** (`test_graphiti_pipeline_integration.py`). Gating them behind credentials is a separate fix.
+
+## Spec Deltas
+
+Tracked changes made after ratification (2026-12-10).
+
+1. **Test-file split (D16).** D16 names two new test files. The unit tests are split three ways to stay under 500 lines: `tests/test_ollama_chat_client.py` (tests 1-26), `tests/test_ollama_client_wiring.py` (tests 27-29, 32-35, plus 29b, 32b, 34b and a shipped-YAML check), and shared `tests/ollama_harness.py` + `tests/conftest.py` (Recorder, response builders, `make_client`, autouse retry-wait zeroing). Test 30-31 live in `tests/test_ollama_connection_pooling.py`, as D16 specifies.
+2. **Order of work.** D6 (`min(max_tokens, cap)`) landed in batch 3 because test 13 asserts the effective `num_predict` in the truncation message. D9 and D10 landed in batch 1 with the pooling rewrite.
+3. **Added tests beyond the plan:** 19b (persistent empty content retried, then raised), 25b (`keep_alive` omitted when not configured), 29b (default model when none configured), 32b, 34b (the D14 `from_env` branch).
+4. **Kept-test updates (D16).** `tests/test_config_error_handling.py` now expects `gemma4:12b` as the Ollama default model when YAML loading fails.
+5. **API addition:** `OllamaHealthValidator.aclose()`. `__aexit__` delegates to it, and `OllamaClient.aclose()` calls it instead of `__aexit__`.
+6. **Extra pooling tests** beyond 30-31: owned client reuse, `aclose()` with no request made, and the async context manager.
+7. **Known breaks outside scope (section 6):** `tests/test_graphiti_pipeline_integration.py` still calls the removed `_create_completion`, and `docs/invalid_response_fix.md` still describes `_create_completion` and `MockResponse`.
+8. **Integration skip rule (batch 6).** Test 37 (nonexistent model) skips only when Ollama is unreachable; requiring the model to be listed would contradict the test. Test 36 skips unless the model is listed.
+9. **Outcome check correction (found while running it).** The MCP `clear_graph` tool calls `clear_data(driver)` with no group filter, so it deletes **every group in the database**, not the throwaway group. The outcome check must clean up with `clear_data(driver, group_ids=[group])` instead. The check passed on 2026-12-10 that way. It ran the real server over stdio with `gemma4:12b` and `nomic-embed-text`. Three episodes were ingested in 50s with no errors or warnings in the log, producing 11 entities and 8 facts, and the group was left with 0 nodes. The fact search returned several facts twice (graphiti edge dedupe with gemma4:12b); that's model quality, already out of scope. The unscoped `clear_graph` is a pre-existing hazard for any agent that calls the tool, and needs its own fix.

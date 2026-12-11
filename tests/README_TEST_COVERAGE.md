@@ -34,15 +34,19 @@ This document summarizes the comprehensive test coverage for the new YAML-based 
   - Unicode and encoding support
   - Multiple configuration source merging
 
-### 3. Ollama Client Tests (`test_ollama_client_comprehensive.py`)
-- **13 test cases** covering:
-  - Client initialization with/without configuration
-  - Mock client integration
-  - Model parameter passing
-  - Structured completion calls
-  - Regular completion calls
-  - Complex nested model parameters
-  - Inheritance from BaseOpenAIClient
+### 3. Ollama Client Tests (`test_ollama_chat_client.py`, `test_ollama_client_wiring.py`, `test_ollama_connection_pooling.py`)
+- Native `/api/chat` client, tested at the HTTP boundary with `httpx.MockTransport`
+  (shared helpers in `ollama_harness.py`, fixtures in `conftest.py`):
+  - Request contract: schema as `format`, `think: false`, unflattened chat messages
+  - HTTP status mapping (404, 501, 429, context-length 400, 5xx) and retry behavior
+  - Response classification: truncation, thinking-only models, empty or non-object JSON
+  - `options` precedence, `num_predict` ceiling, top-level `keep_alive`
+  - Base URL normalization, model resolution, config to client wiring
+  - Owned vs injected HTTP client lifecycle and pool configuration
+- Spec: `docs/discovery/ollama-native-chat-client.md`
+- Replaced the former `test_ollama_client_comprehensive.py`,
+  `test_ollama_structured_responses.py`, `test_ollama_mock_message_model_dump.py`,
+  `test_ollama_context_parameters.py` and `test_keep_alive_parameter.py`.
 
 ### 4. Integration Tests (`test_ollama_config_integration.py`)
 - **3 test cases** covering:
@@ -163,7 +167,7 @@ uv run pytest tests/test_config_loader*.py tests/test_ollama_*.py tests/test_gra
 
 # Run specific test suites
 uv run pytest tests/test_config_loader_comprehensive.py -v
-uv run pytest tests/test_ollama_client_comprehensive.py -v
+uv run pytest tests/test_ollama_chat_client.py -v
 uv run pytest tests/test_config_error_handling.py -v
 ```
 
