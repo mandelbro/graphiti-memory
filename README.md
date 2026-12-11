@@ -109,11 +109,13 @@ The server now defaults to using Ollama for LLM operations and embeddings. To se
 2. **Start Ollama**: Run `ollama serve` to start the Ollama server
 3. **Pull required models**:
    ```bash
-   ollama pull deepseek-r1:7b     # LLM model
+   ollama pull gemma4:12b         # LLM model
    ollama pull nomic-embed-text   # Embedding model
    ```
 
 The server will automatically connect to Ollama at `http://localhost:11434/v1` and use these models by default.
+
+> **Ollama version:** use Ollama 0.40.21 or later. Structured output on Apple-silicon (MLX) models needs the xgrammar runtime that earlier Homebrew builds shipped without; those builds return HTTP 501 "structured output is unavailable". See [Recommended models](#available-ollama-models).
 
 ### OpenAI Setup (Alternative)
 
@@ -138,7 +140,7 @@ If you have Ollama running on your host machine:
 
 2. **Pull required models**:
    ```bash
-   ollama pull deepseek-r1:7b
+   ollama pull gemma4:12b
    ollama pull nomic-embed-text
    ```
 
@@ -153,40 +155,33 @@ The server will connect to your host Ollama instance using `host.docker.internal
 
 #### Option 2: Use Containerized Ollama
 
-If you prefer to run Ollama in a container:
+The base `docker-compose.yml` does not include an Ollama service. To run Ollama in a container, add one yourself, for example in a `docker-compose.override.yml`:
 
-1. **Uncomment the Ollama service** in `docker-compose.yml`:
-   ```yaml
-   ollama:
-     image: ollama/ollama:latest
-     ports:
-       - "11434:11434"
-     volumes:
-       - ollama_data:/root/.ollama
-   ```
+```yaml
+services:
+  ollama:
+    image: ollama/ollama:latest
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+  graphiti-mcp:
+    environment:
+      - OLLAMA_BASE_URL=http://ollama:11434/v1
 
-2. **Update the OLLAMA_BASE_URL** in the environment section:
-   ```yaml
-   environment:
-     - OLLAMA_BASE_URL=http://ollama:11434/v1
-   ```
+volumes:
+  ollama_data:
+```
 
-3. **Uncomment the volume**:
-   ```yaml
-   volumes:
-     ollama_data:
-   ```
+Then start the services and pull the models inside the container:
 
-4. **Start the services**:
-   ```bash
-   docker compose up
-   ```
+```bash
+docker compose up -d
+docker compose exec ollama ollama pull gemma4:12b
+docker compose exec ollama ollama pull nomic-embed-text
+```
 
-5. **Pull models in the container**:
-   ```bash
-   docker compose exec ollama ollama pull deepseek-r1:7b
-   docker compose exec ollama ollama pull nomic-embed-text
-   ```
+Containerized Ollama on macOS cannot use the GPU, so expect it to be much slower than Option 1.
 
 #### Option 3: Use OpenAI with Docker
 
@@ -256,13 +251,14 @@ For complex configurations, you can use YAML files in the `config/` directory:
 ```yaml
 # config/providers/ollama.yml
 llm:
-  model: "deepseek-r1:7b"
+  model: "gemma4:12b"
   base_url: "http://localhost:11434/v1"
   temperature: 0.1
   max_tokens: 8192
+  request_timeout: 300     # Seconds per LLM call (covers cold model loads)
   model_parameters:
-    num_ctx: 4096          # Context window size
-    num_predict: -1        # Number of tokens to predict
+    num_ctx: 16384         # Context window size (GGUF models reject longer prompts)
+    num_predict: 8192      # Hard ceiling on output tokens per call
     repeat_penalty: 1.1    # Penalty for repeating tokens
     top_k: 40             # Limit token selection to top K
     top_p: 0.9            # Cumulative probability cutoff
@@ -274,7 +270,7 @@ See the [config/README.md](config/README.md) for detailed information about YAML
 
 The server uses the following environment variables:
 
-- `NEO4J_URI`: URI for the Neo4j database (default: `bolt://localhost:7687`)
+- `NEO4J_URI`: URI for the Neo4j database (default: `bolt://localhost:7687`). Use `bolt://neo4j:7687` only inside Docker Compose, where `neo4j` is the service name; a server running on your host must use `bolt://localhost:7687`, even if your `.env` was written for Docker.
 - `NEO4J_USER`: Neo4j username (default: `neo4j`)
 - `NEO4J_PASSWORD`: Neo4j password (default: `demodemo`)
 
@@ -285,7 +281,7 @@ The server now defaults to using **Ollama** for LLM operations and embeddings. Y
 #### Ollama Configuration (Default)
 - `USE_OLLAMA`: Use Ollama for LLM and embeddings (default: `true`)
 - `OLLAMA_BASE_URL`: Ollama base URL (default: `http://localhost:11434/v1`)
-- `OLLAMA_LLM_MODEL`: Ollama LLM model name (default: `deepseek-r1:7b`)
+- `OLLAMA_LLM_MODEL`: Ollama LLM model name (default: `gemma4:12b`)
 - `OLLAMA_EMBEDDING_MODEL`: Ollama embedding model name (default: `nomic-embed-text`)
 - `OLLAMA_EMBEDDING_DIM`: Ollama embedding dimension (default: `768`)
 - `LLM_MAX_TOKENS`: Maximum tokens for LLM responses (default: `8192`)
@@ -348,7 +344,7 @@ Available arguments:
 #### Ollama Configuration Arguments
 - `--use-ollama`: Use Ollama for LLM and embeddings (default: true)
 - `--ollama-base-url`: Ollama base URL (default: http://localhost:11434/v1)
-- `--ollama-llm-model`: Ollama LLM model name (default: deepseek-r1:7b)
+- `--ollama-llm-model`: Ollama LLM model name (default: gemma4:12b)
 - `--ollama-embedding-model`: Ollama embedding model name (default: nomic-embed-text)
 - `--ollama-embedding-dim`: Ollama embedding dimension (default: 768)
 
@@ -365,7 +361,7 @@ uv run src/graphiti_mcp_server.py
 
 # Or explicitly set in .env file:
 # USE_OLLAMA=true
-# OLLAMA_LLM_MODEL=deepseek-r1:7b
+# OLLAMA_LLM_MODEL=gemma4:12b
 # OLLAMA_EMBEDDING_MODEL=nomic-embed-text
 ```
 
@@ -425,13 +421,13 @@ The configuration system follows this priority order (highest to lowest):
 
 #### Available Ollama Models
 
-**Common LLM Models:**
-- `deepseek-r1:7b` (default) - Good balance of performance and quality
-- `llama3.2:3b` - Fast, smaller model for development
-- `llama3.2:8b` - Higher quality, larger model
-- `mistral:7b` - Excellent performance for many tasks
-- `codellama:7b` - Specialized for code generation
-- `phi3:3.8b` - Microsoft's efficient model
+**Recommended LLM models** (tested end to end with graphiti's ingestion pipeline):
+- `gemma4:12b` (default) - About 20s per episode on an M4 Max; correct entities, occasionally merges or duplicates facts
+- `qwen3.8:27b` - About 40s per episode; more atomic facts and cleaner entity names; needs about 18 GB
+
+The client sends `think: false`, but thinking-only model variants ignore it and spend their output budget reasoning. The client rejects those with `OllamaThinkingOnlyModelError`; use an instruct tag instead (for example `qwen3-vl:8b-instruct` rather than the bare `qwen3-vl:8b`). Reasoning models such as `deepseek-r1` are not recommended.
+
+If an MLX model stalls emitting whitespace until it hits the output cap (Ollama issue #18567), the client raises `OllamaOutputTruncatedError`; switch to the model's GGUF tag (for example `qwen3.8:27b-q4_K_M`).
 
 **Common Embedding Models:**
 - `nomic-embed-text` (default) - High-quality embeddings
@@ -682,7 +678,7 @@ The Graphiti MCP server exposes the following tools:
 - `delete_episode`: Delete an episode from the knowledge graph
 - `get_entity_edge`: Get an entity edge by its UUID
 - `get_episodes`: Get the most recent episodes for a specific group
-- `clear_graph`: Clear all data from the knowledge graph and rebuild indices
+- `clear_graph`: Delete all data for one `group_id` (defaults to the server's group); other groups are never touched
 - `get_status`: Get the status of the Graphiti MCP server and Neo4j connection
 
 ## Working with JSON Data

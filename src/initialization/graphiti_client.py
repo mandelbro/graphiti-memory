@@ -29,7 +29,7 @@ def _detect_ollama_configuration(config: "GraphitiConfig") -> bool:
     Detect if the configuration specifies Ollama usage.
 
     Uses multiple detection methods for robust identification:
-    1. Explicit use_ollama flag (primary method)
+    1. Explicit use_ollama flag (primary method - both True and False are respected)
     2. Base URL contains Ollama default port 11434 (fallback method)
     3. Various URL format handling (localhost, 127.0.0.1, etc.)
 
@@ -40,9 +40,14 @@ def _detect_ollama_configuration(config: "GraphitiConfig") -> bool:
         bool: True if Ollama configuration is detected, False otherwise
     """
     # Primary detection: explicit use_ollama flag
-    if hasattr(config.llm, "use_ollama") and config.llm.use_ollama:
-        logger.debug("Ollama detected via explicit use_ollama flag")
-        return True
+    # If explicitly set to False, respect that decision even if URL patterns match
+    if hasattr(config.llm, "use_ollama"):
+        if config.llm.use_ollama:
+            logger.debug("Ollama detected via explicit use_ollama=True flag")
+            return True
+        else:
+            logger.debug("Ollama explicitly disabled via use_ollama=False flag")
+            return False
 
     # Check for port 11434 in various URL formats
     ollama_patterns = [
@@ -118,7 +123,7 @@ def _validate_ollama_configuration(config: "GraphitiConfig") -> None:
 
 def _create_enhanced_ollama_client(config: "GraphitiConfig"):
     """
-    Create enhanced Ollama client with proper configuration and response converter integration.
+    Create the Ollama client via the single construction path, `GraphitiLLMConfig.create_client()`.
 
     Args:
         config: The GraphitiConfig instance
@@ -127,35 +132,12 @@ def _create_enhanced_ollama_client(config: "GraphitiConfig"):
         OllamaClient: Configured Ollama client with enhanced features
     """
     try:
-        # Import here to avoid circular imports
-        from graphiti_core.llm_client.config import LLMConfig
-
-        from src.ollama_client import OllamaClient
-
-        # Create LLM configuration for the Ollama client
-        llm_client_config = LLMConfig(
-            api_key="abc",  # Ollama doesn't require a real API key
-            model=config.llm.ollama_llm_model,
-            small_model=config.llm.ollama_llm_model,
-            temperature=config.llm.temperature,
-            max_tokens=config.llm.max_tokens,
-            base_url=getattr(
-                config.llm, "ollama_base_url", "http://localhost:11434/v1"
-            ),
-        )
-
-        # Create enhanced Ollama client with model parameters and response converter
-        ollama_client = OllamaClient(
-            config=llm_client_config,
-            model_parameters=getattr(config.llm, "ollama_model_parameters", {}),
-        )
-
+        ollama_client = config.llm.create_client()
         logger.info(
-            f"Created enhanced OllamaClient: model={config.llm.ollama_llm_model}, "
-            f"base_url={llm_client_config.base_url}, "
-            f"parameters={getattr(config.llm, 'ollama_model_parameters', {})}"
+            f"Created OllamaClient: model={config.llm.ollama_llm_model}, "
+            f"base_url={config.llm.ollama_base_url}, "
+            f"parameters={config.llm.ollama_model_parameters}"
         )
-
         return ollama_client
 
     except Exception as e:

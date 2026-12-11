@@ -45,6 +45,10 @@ class OllamaHealthValidator:
 
     async def __aexit__(self, exc_type, exc_val, exc_tb) -> None:
         """Async context manager exit - close HTTP client if it exists and is not closed."""
+        await self.aclose()
+
+    async def aclose(self) -> None:
+        """Close the shared HTTP client if it exists and is not closed."""
         if self._http_client and not self._http_client.is_closed:
             await self._http_client.aclose()
 
@@ -94,7 +98,7 @@ class OllamaHealthValidator:
         try:
             # Construct the health check URL
             base_url = self.base_url or "http://localhost:11434"
-            native_url = base_url.replace("/v1", "").rstrip("/")
+            native_url = base_url.rstrip("/")
             health_url = f"{native_url}/api/tags"
 
             # Make the health check request
@@ -162,7 +166,7 @@ class OllamaHealthValidator:
         try:
             # Construct the tags URL
             base_url = self.base_url or "http://localhost:11434"
-            native_url = base_url.replace("/v1", "").rstrip("/")
+            native_url = base_url.rstrip("/")
             tags_url = f"{native_url}/api/tags"
 
             # Make the API request

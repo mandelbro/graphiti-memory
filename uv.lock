@@ -250,11 +250,11 @@ wheels = [
 
 [[package]]
 name = "certifi"
-version = "2025.8.3"
+version = "2026.11.20"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/dc/67/960ebe6bf230a96cda2e0abcf73af550ec4f090005363542f0765df162e0/certifi-2025.8.3.tar.gz", hash = "sha256:e564105f78ded564e3ae7c923924435e1daa7463faeab5bb932bc53ffae63407", size = 162386, upload-time = "2025-08-03T03:07:47.08Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/51/33/4cd27639502f010084bcef7a2036391dd637439901341ce1a530f36f6e51/certifi-2026.11.20.tar.gz", hash = "sha256:af1cb240a8133f105aa52684a3a3258339d7f2fd0bd4e2812698ff5cf5588c4e", size = 128901, upload-time = "2026-11-20T23:37:49.522Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/e5/48/1549795ba7742c948d2ad169c1c8cdbae65bc450d6cd753d124b17c8cd32/certifi-2025.8.3-py3-none-any.whl", hash = "sha256:f6c12493cfb1b06ba2ff328595af9350c65d6644968e5d3a2ffd78699af217a5", size = 161216, upload-time = "2025-08-03T03:07:45.777Z" },
+    { url = "https://files.pythonhosted.org/packages/6d/39/5eec3296860b94ac20bb8ed807725b88f6adfab3f343df592afd975f5f86/certifi-2026.11.20-py3-none-any.whl", hash = "sha256:7422df25243767b9877031a2248cb14d09ddac9beee846f4cef3d5c9191d488f", size = 127913, upload-time = "2026-11-20T23:37:48.117Z" },
 ]
 
 [[package]]
@@ -594,15 +594,6 @@ wheels = [
 ]
 
 [[package]]
-name = "diskcache"
-version = "5.6.3"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/3f/21/1c1ffc1a039ddcc459db43cc108658f32c57d271d7289a2794e401d0fdb6/diskcache-5.6.3.tar.gz", hash = "sha256:2c3a3fa2743d8535d832ec61c2054a1641f41775aa7c556758a109941e33e4fc", size = 67916, upload-time = "2023-08-31T06:12:00.316Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/3f/27/4570e78fc0bf5ea0ca45eb1de3818a23787af9b390c0b0a0033a1b8236f9/diskcache-5.6.3-py3-none-any.whl", hash = "sha256:5e31b2d5fbad117cc363ebaf6b689474db18a1f6438bc82358b024abd4c2ca19", size = 45550, upload-time = "2023-08-31T06:11:58.822Z" },
-]
-
-[[package]]
 name = "distro"
 version = "1.9.0"
 source = { registry = "https://pypi.org/simple" }
@@ -625,7 +616,7 @@ name = "exceptiongroup"
 version = "1.3.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "typing-extensions", marker = "python_full_version < '3.13'" },
+    { name = "typing-extensions", marker = "python_full_version < '3.11'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/0b/9f/a65090624ecf468cdca03533906e7c69ed7588582240cfe7cc9e770b50eb/exceptiongroup-1.3.0.tar.gz", hash = "sha256:b241f5885f560bc56a59ee63ca4c6a8bfa46ae4ad651af316d4e81817bb9fd88", size = 29749, upload-time = "2025-05-10T17:42:51.123Z" }
 wheels = [
@@ -742,10 +733,11 @@ wheels = [
 
 [[package]]
 name = "graphiti-core"
-version = "0.21.0"
+version = "0.32.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "diskcache" },
+    { name = "certifi" },
+    { name = "httpx" },
     { name = "neo4j" },
     { name = "numpy", version = "2.2.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "numpy", version = "2.3.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
@@ -755,9 +747,9 @@ dependencies = [
     { name = "python-dotenv" },
     { name = "tenacity" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/f5/d7/53aa9d2a3606ddbd942d6628cdc80967b1d9adf185d8feb9063b58700891/graphiti_core-0.21.0.tar.gz", hash = "sha256:742ad2c2c8e1cffafc96b59d03fb64422fc6477a776b78a015dd8e978e0727ed", size = 6376125, upload-time = "2025-10-03T18:02:06.89Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/7b/d2/aa2d36b5233170811786ae2acc629990050bfe0880c9a608f2f0ef7d99d1/graphiti_core-0.32.1.tar.gz", hash = "sha256:bc197f7bd8c5e18302f30c0edfadbe051cf20ee297e213dd0761d5761962ae7e", size = 7287570, upload-time = "2026-11-24T16:30:09.081Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ca/ea/767c572f31f9ea7e7d4ceeaa7a84095e689e3ee2af70de32a09663ce8d51/graphiti_core-0.21.0-py3-none-any.whl", hash = "sha256:0ed0ad4052fecf8409db7c7cf668a8203254ca27f04d57fada0a974f22e6782a", size = 164665, upload-time = "2025-10-03T18:02:04.939Z" },
+    { url = "https://files.pythonhosted.org/packages/61/50/2689ddf65b7dad40d96c1ff3be80c9eca797e3a8d91b58690cc8654e8f1a/graphiti_core-0.32.1-py3-none-any.whl", hash = "sha256:0f6f8e8b46daf20e93a4c5a420fc19e7cedff7f9c80b69824c67bd626082e818", size = 469324, upload-time = "2026-11-24T16:30:07.307Z" },
 ]
 
 [[package]]
@@ -1098,7 +1090,7 @@ requires-dist = [
     { name = "azure-identity", specifier = ">=1.24.0" },
     { name = "black", marker = "extra == 'dev'", specifier = ">=25.1.0" },
     { name = "fastapi", specifier = ">=0.116.1" },
-    { name = "graphiti-core", specifier = ">=0.21.0" },
+    { name = "graphiti-core", specifier = ">=0.32.1,<0.33" },
     { name = "httpx", specifier = ">=0.28.1" },
     { name = "mcp", specifier = ">=1.12.4" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.17.1" },

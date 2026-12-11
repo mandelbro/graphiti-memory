@@ -72,20 +72,20 @@ clean:
 @dev:
 	{{DC}} -f docker-compose.yml -f docker-compose.dev.yml up --build
 
-@up:
-	{{DC}} up -d
+@rebuild config='docker-compose.local.yml':
+	{{DC}} down && {{DC}} -f {{config}} build --no-cache
 
-@down:
-	{{DC}} down
+@restart group_id='default' config='docker-compose.local.yml' :
+	{{DC}} -f {{config}} down graphiti-mcp-{{group_id}} && {{DC}} -f {{config}} up -d graphiti-mcp-{{group_id}} && {{DC}} -f {{config}} logs -f graphiti-mcp-{{group_id}}
 
-@rebuild:
-	{{DC}} down && {{DC}} build --no-cache && {{DC}} up -d && {{DC}} logs -f
+@logs group_id='default' config='docker-compose.local.yml' :
+	{{DC}} -f {{config}} logs -f graphiti-mcp-{{group_id}}
 
-@restart:
-	{{DC}} down && {{DC}} up -d && {{DC}} logs -f
+@start group_id='default' config='docker-compose.local.yml' :
+	{{DC}} -f {{config}} up -d graphiti-mcp-{{group_id}} && {{DC}} -f {{config}} logs -f graphiti-mcp-{{group_id}}
 
-@logs:
-	{{DC}} logs -f
+@stop group_id='default' config='docker-compose.local.yml' :
+	{{DC}} -f {{config}} stop graphiti-mcp-{{group_id}}
 
 # Run everything commonly needed locally
 check: fmt lint typecheck test

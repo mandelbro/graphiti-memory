@@ -24,10 +24,12 @@ import time
 import uuid
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
+from typing import cast
 from unittest.mock import patch
 
 import pytest
 from graphiti_core import Graphiti
+from graphiti_core.prompts.models import Message
 from mcp.server.fastmcp import FastMCP
 
 from src.config import GraphitiConfig, GraphitiLLMConfig
@@ -42,6 +44,14 @@ from src.tools.memory_tools import add_memory
 from src.utils.initialization_state import initialization_manager
 
 logger = logging.getLogger(__name__)
+
+# These tests write to a real Neo4j. Without explicit credentials they used to fall
+# back to neo4j/password, hammer a developer's live database, and trip its
+# authentication rate limit. Opt in by setting TEST_NEO4J_PASSWORD.
+pytestmark = pytest.mark.skipif(
+    not os.getenv("TEST_NEO4J_PASSWORD"),
+    reason="set TEST_NEO4J_URI/TEST_NEO4J_USER/TEST_NEO4J_PASSWORD to run against Neo4j",
+)
 
 
 @pytest.mark.integration
@@ -560,7 +570,7 @@ class TestGraphitiPipelineIntegration:
         """
         try:
             # Create Ollama client for health check
-            ollama_client = OllamaClient(config=test_config.llm, model_parameters={})
+            ollama_client = cast(OllamaClient, test_config.llm.create_client())
 
             # Test health check
             is_healthy, health_message = await ollama_client.check_health()
@@ -575,16 +585,15 @@ class TestGraphitiPipelineIntegration:
             )
 
             # Test basic completion to verify integration
-            messages = [{"role": "user", "content": "Hello, this is a test message."}]
-            response = await ollama_client._create_completion(
-                model=test_config.llm.model,
-                messages=messages,
-                temperature=0.1,
-                max_tokens=50,
-            )
+            messages = [
+                Message(role="system", content="Reply with a JSON object."),
+                Message(role="user", content='Return {"ok": true}.'),
+            ]
+            response = await ollama_client.generate_response(messages, max_tokens=50)
 
-            assert response is not None, "Failed to get response from Ollama"
-            assert response.choices[0].message.content, "Empty response from Ollama"
+            assert isinstance(response, dict), (
+                "Expected a parsed JSON object from Ollama"
+            )
 
         except Exception as e:
             pytest.skip(f"Ollama integration test requirements not met: {e}")

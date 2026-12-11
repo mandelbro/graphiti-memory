@@ -4,19 +4,24 @@
 
 llm:
   # Basic LLM configuration
-  model: "llama3.1:8b"
+  model: "gemma4:12b"
   base_url: "http://localhost:11434/v1"
   temperature: 0.1
-  max_tokens: 10000
+  # Per-call output request graphiti makes; model_parameters.num_predict is the
+  # hard ceiling and this value can only lower it
+  max_tokens: 8192
+  # Read timeout in seconds for each /api/chat call (covers cold model loads)
+  request_timeout: 300
 
   # Ollama-specific model parameters
   # These will be passed to the Ollama API in the request body
   model_parameters:
-    # Context window size - number of tokens to consider for context
-    num_ctx: 4096
+    # Context window size (enforced by GGUF runners; a longer prompt is rejected)
+    num_ctx: 16384
 
-    # Number of tokens to predict (-1 for unlimited until stop)
-    num_predict: -1
+    # Hard ceiling on output tokens per call. -1, 0, or unset means the client
+    # default cap (8192), not unlimited
+    num_predict: 8192
 
     # Penalty for repeating tokens (1.0 = no penalty)
     repeat_penalty: 1.1
@@ -27,7 +32,7 @@ llm:
     # Cumulative probability cutoff for token selection
     top_p: 0.9
 
-    # Model-level temperature (can override the general temperature)
+    # Model-level temperature (overrides the general llm.temperature above)
     # temperature: 0.1
 
     # Random seed for reproducible outputs

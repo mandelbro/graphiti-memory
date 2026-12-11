@@ -1,257 +1,238 @@
-"""
-Custom Ollama client that extends OpenAI client to support Ollama-specific model parameters.
+"""Graphiti LLM client for Ollama's native /api/chat endpoint.
 
-This module provides an OllamaClient that can pass model-specific parameters
-like num_ctx, top_p, etc. to the Ollama API. It uses a hybrid approach:
-- Uses native Ollama API for completions to preserve parameters
-- Converts responses to OpenAI format for compatibility
+Spec: docs/discovery/ollama-native-chat-client.md. The response schema is sent as
+`format` so Ollama constrains decoding to valid JSON; per-request `options` (e.g.
+`num_ctx`) pass through, which the OpenAI-compatible /v1 endpoint cannot do.
 """
 
 import json
 import logging
-import typing
 from typing import Any
 
 import httpx
-from graphiti_core.llm_client.config import DEFAULT_MAX_TOKENS, LLMConfig
-from graphiti_core.llm_client.openai_base_client import BaseOpenAIClient
-from openai import AsyncOpenAI
-from openai.types.chat import ChatCompletionMessageParam
-from pydantic import BaseModel, ValidationError
+from graphiti_core.llm_client.client import LLMClient
+from graphiti_core.llm_client.config import DEFAULT_MAX_TOKENS, LLMConfig, ModelSize
+from graphiti_core.llm_client.errors import EmptyResponseError, RateLimitError
+from graphiti_core.prompts.models import Message
+from pydantic import BaseModel
 
 from .utils.ollama_health_validator import OllamaHealthValidator
-from .utils.ollama_response_converter import OllamaResponseConverter
 
 logger = logging.getLogger(__name__)
 
+DEFAULT_OLLAMA_URL = "http://localhost:11434"
+DEFAULT_OLLAMA_LLM_MODEL = "gemma4:12b"
+DEFAULT_NUM_CTX = 16384
+DEFAULT_NUM_PREDICT_CAP = 8192
+DEFAULT_REQUEST_TIMEOUT = 300.0
+HTTP_LIMITS = httpx.Limits(
+    max_connections=10, max_keepalive_connections=5, keepalive_expiry=30.0
+)
 
-class OllamaClient(BaseOpenAIClient):
-    """
-    OllamaClient extends the BaseOpenAIClient to support Ollama-specific model parameters.
 
-    This client can pass additional model parameters like num_ctx, top_p, repeat_penalty,
-    etc. to the Ollama API through the OpenAI-compatible interface.
-    """
+class OllamaError(Exception):
+    """Base for deterministic Ollama failures; never retried by graphiti."""
 
+
+class OllamaModelNotFoundError(OllamaError):
+    pass
+
+
+class OllamaStructuredOutputUnavailableError(OllamaError):
+    pass
+
+
+class OllamaContextOverflowError(OllamaError):
+    pass
+
+
+class OllamaOutputTruncatedError(OllamaError):
+    pass
+
+
+class OllamaThinkingOnlyModelError(OllamaError):
+    pass
+
+
+def native_root(base_url: str | None) -> str:
+    if not base_url:
+        return DEFAULT_OLLAMA_URL
+    root = base_url.rstrip("/")
+    return root.removesuffix("/v1")
+
+
+def _error_text(response: httpx.Response) -> str:
+    try:
+        return str(response.json().get("error", ""))
+    except (ValueError, AttributeError):
+        return ""
+
+
+class OllamaClient(LLMClient):
     def __init__(
         self,
         config: LLMConfig | None = None,
         cache: bool = False,
-        client: typing.Any = None,
-        max_tokens: int = DEFAULT_MAX_TOKENS,
         model_parameters: dict[str, Any] | None = None,
-    ):
-        """
-        Initialize the OllamaClient with the provided configuration and model parameters.
+        request_timeout: float = DEFAULT_REQUEST_TIMEOUT,
+        http_client: httpx.AsyncClient | None = None,
+    ) -> None:
+        super().__init__(config, cache)
+        self.model_parameters = dict(model_parameters or {})
+        self.request_timeout = request_timeout
+        self.ollama_root = native_root(self.config.base_url)
+        self._http_client = http_client
+        self._owns_http_client = http_client is None
+        self._health_validator = OllamaHealthValidator(self.ollama_root)
+        self._thinking_warned_models: set[str] = set()
 
-        Args:
-            config: The configuration for the LLM client
-            cache: Whether to use caching for responses
-            client: An optional async client instance to use
-            max_tokens: Maximum tokens for responses
-            model_parameters: Ollama-specific model parameters (num_ctx, top_p, etc.)
-        """
-        super().__init__(config, cache, max_tokens)
+    async def _generate_response(
+        self,
+        messages: list[Message],
+        response_model: type[BaseModel] | None = None,
+        max_tokens: int = DEFAULT_MAX_TOKENS,
+        model_size: ModelSize = ModelSize.medium,
+        *,
+        model: str | None = None,
+    ) -> dict[str, Any]:
+        resolved_model = self._resolve_model(model, model_size)
+        num_predict = self._effective_num_predict(max_tokens)
+        payload: dict[str, Any] = {
+            "model": resolved_model,
+            "messages": [{"role": m.role, "content": m.content} for m in messages],
+            "stream": False,
+            "think": False,
+            "format": response_model.model_json_schema() if response_model else "json",
+            "options": self._build_options(num_predict),
+        }
+        if "keep_alive" in self.model_parameters:
+            payload["keep_alive"] = self.model_parameters["keep_alive"]
+        http = await self._get_http_client()
+        response = await http.post(f"{self.ollama_root}/api/chat", json=payload)
+        self._raise_for_status(response, resolved_model)
+        return self._parse_content(response.json(), resolved_model, num_predict)
 
-        if config is None:
-            config = LLMConfig()
-
-        if client is None:
-            self.client = AsyncOpenAI(api_key=config.api_key, base_url=config.base_url)
-        else:
-            self.client = client
-
-        # Store Ollama-specific model parameters
-        self.model_parameters = model_parameters or {}
-
-        # Store base URL for native Ollama API calls
-        self.ollama_base_url = config.base_url if config else "http://localhost:11434"
-
-        # Initialize health validator utility
-        self._health_validator = OllamaHealthValidator(
-            self.ollama_base_url or "http://localhost:11434"
+    def _build_options(self, num_predict: int) -> dict[str, Any]:
+        # Build order is the D5 precedence, lowest first; do not reorder.
+        options: dict[str, Any] = {
+            "num_ctx": DEFAULT_NUM_CTX,
+            "temperature": self.temperature,
+        }
+        options.update(
+            {
+                key: value
+                for key, value in self.model_parameters.items()
+                if key not in ("keep_alive", "num_predict")
+            }
         )
+        options["num_predict"] = num_predict
+        return options
 
-        # Initialize response converter utility
-        self._response_converter = OllamaResponseConverter()
+    def _resolve_model(self, model: str | None, model_size: ModelSize) -> str:
+        if model:
+            return model
+        if model_size == ModelSize.small and self.small_model:
+            return self.small_model
+        return self.model or DEFAULT_OLLAMA_LLM_MODEL
 
-        # Connection pooling infrastructure
-        self._http_client: httpx.AsyncClient | None = None
+    def _get_provider_type(self) -> str:
+        return "ollama"
 
-    async def __aenter__(self) -> "OllamaClient":
-        """Async context manager entry."""
-        return self
+    def _effective_num_predict(self, max_tokens: int) -> int:
+        cap = self.model_parameters.get("num_predict")
+        if not isinstance(cap, int) or cap <= 0:
+            cap = DEFAULT_NUM_PREDICT_CAP
+        return min(max_tokens, cap)
 
-    async def __aexit__(self, exc_type, exc_val, exc_tb) -> None:
-        """Async context manager exit - close HTTP client and health validator."""
-        if self._http_client and not self._http_client.is_closed:
-            await self._http_client.aclose()
-        # Close health validator resources
-        await self._health_validator.__aexit__(exc_type, exc_val, exc_tb)
+    def _parse_content(
+        self, body: dict[str, Any], model: str, num_predict: int
+    ) -> dict[str, Any]:
+        message = body.get("message")
+        if not isinstance(message, dict) or "content" not in message:
+            raise EmptyResponseError("Ollama response had no message content")
+        content = message["content"] or ""
+        thinking = message.get("thinking")
+
+        if body.get("done_reason") == "length":
+            if thinking:
+                hint = " Thinking consumed the budget."
+            elif not content.strip():
+                hint = (
+                    " If the output is mostly whitespace, try the GGUF tag of the "
+                    "model (Ollama #18567)."
+                )
+            else:
+                hint = ""
+            raise OllamaOutputTruncatedError(
+                f"Output from '{model}' hit the num_predict limit ({num_predict}).{hint}"
+            )
+        if not content.strip():
+            if thinking:
+                raise OllamaThinkingOnlyModelError(
+                    f"Model '{model}' returned only thinking and no content; "
+                    "use an instruct tag of the model."
+                )
+            raise EmptyResponseError("Ollama returned empty content")
+        if thinking and model not in self._thinking_warned_models:
+            self._thinking_warned_models.add(model)
+            logger.warning("Model '%s' emitted thinking despite think=false", model)
+
+        result = json.loads(content)
+        if not isinstance(result, dict):
+            raise EmptyResponseError("expected a JSON object")
+        return result
+
+    def _raise_for_status(self, response: httpx.Response, model: str) -> None:
+        status = response.status_code
+        if status < 400:
+            return
+        if status == 404:
+            raise OllamaModelNotFoundError(
+                f"Model '{model}' not found on {self.ollama_root}. "
+                f"Run: ollama pull {model}"
+            )
+        if status == 501:
+            raise OllamaStructuredOutputUnavailableError(
+                f"Ollama at {self.ollama_root} cannot constrain output to a schema "
+                "(HTTP 501). Upgrade Ollama or its MLX xgrammar runtime."
+            )
+        if status == 429:
+            raise RateLimitError("Ollama rate limited the request (HTTP 429)")
+        if status == 400 and "longer than the context length" in _error_text(response):
+            num_ctx = self.model_parameters.get("num_ctx", DEFAULT_NUM_CTX)
+            raise OllamaContextOverflowError(
+                f"Prompt exceeds the context window (num_ctx={num_ctx}). "
+                "Raise model_parameters.num_ctx in config/providers/ollama.yml."
+            )
+        response.raise_for_status()
 
     async def _get_http_client(self) -> httpx.AsyncClient:
-        """
-        Get or create a shared HTTP client with connection pooling.
-
-        Delegates to health validator's HTTP client for consistency.
-
-        Returns:
-            httpx.AsyncClient: The shared HTTP client instance
-        """
-        if self._http_client is None or self._http_client.is_closed:
-            # Create new HTTP client with connection pooling configuration
-            limits = httpx.Limits(
-                max_keepalive_connections=5, max_connections=10, keepalive_expiry=30.0
+        if self._http_client is None:
+            self._http_client = httpx.AsyncClient(
+                timeout=httpx.Timeout(
+                    connect=5.0, read=self.request_timeout, write=30.0, pool=None
+                ),
+                limits=HTTP_LIMITS,
             )
-
-            timeout = httpx.Timeout(connect=5.0, read=60.0, write=5.0, pool=2.0)
-
-            self._http_client = httpx.AsyncClient(limits=limits, timeout=timeout)
-
         return self._http_client
 
-    async def _create_structured_completion(
-        self,
-        model: str,
-        messages: list[ChatCompletionMessageParam],
-        temperature: float | None,
-        max_tokens: int,
-        response_model: type[BaseModel],
-        **kwargs: Any,
-    ):
-        """Enhanced structured completion with JSON parsing for Ollama.
+    async def aclose(self) -> None:
+        if (
+            self._owns_http_client
+            and self._http_client
+            and not self._http_client.is_closed
+        ):
+            await self._http_client.aclose()
+        await self._health_validator.aclose()
 
-        This method attempts to parse JSON responses from Ollama and populate
-        the parsed field when successful, providing better structured output
-        handling while maintaining compatibility with the base client.
-        """
-        # Get regular completion from Ollama
-        # Accept and ignore extra kwargs (e.g., reasoning) for compatibility with callers
-        if "reasoning" in kwargs:
-            # Some callers pass a reasoning dict not supported by Ollama
-            logger.debug(
-                "Ignoring unsupported 'reasoning' argument in structured completion"
-            )
+    async def __aenter__(self) -> "OllamaClient":
+        return self
 
-        response = await self._create_completion(
-            model=model,
-            messages=messages,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            response_model=response_model,
-        )
-
-        # Attempt to parse structured response
-        try:
-            content = response.choices[0].message.content
-            if content and content.strip().startswith("{"):
-                # Try to parse as JSON
-                parsed_data = json.loads(content.strip())
-                # Validate against the response model
-                parsed_model = response_model(**parsed_data)
-                # Update the response with parsed data using converter utility
-                self._response_converter.set_parsed_response(response, parsed_model)
-                logger.debug(
-                    f"Successfully parsed structured response for model {model}"
-                )
-
-        except json.JSONDecodeError as e:
-            logger.warning(
-                f"Failed to parse JSON response from Ollama model {model}: {e}"
-            )
-            # Continue with parsed=None, which is fine for fallback handling
-        except ValidationError as e:
-            logger.warning(
-                f"Failed to validate parsed data against {response_model.__name__} for model {model}: {e}"
-            )
-            # Continue with parsed=None, which is fine for fallback handling
-        except Exception as e:
-            logger.warning(
-                f"Unexpected error during structured response parsing for model {model}: {e}"
-            )
-            # Continue with parsed=None, which is fine for fallback handling
-
-        return response
-
-    async def _create_completion(
-        self,
-        model: str,
-        messages: list[ChatCompletionMessageParam],
-        temperature: float | None,
-        max_tokens: int,
-        response_model: type[BaseModel] | None = None,
-    ):
-        """Create a regular completion using native Ollama API to preserve parameters."""
-        # Convert messages to a prompt for native API
-        prompt = self._response_converter.messages_to_prompt(messages)
-
-        # Use native Ollama API with parameters
-        base_url = self.ollama_base_url or "http://localhost:11434"
-        native_url = base_url.replace("/v1", "").rstrip("/")
-        api_url = f"{native_url}/api/generate"
-
-        payload = {
-            "model": model,
-            "prompt": prompt,
-            "stream": False,
-            "options": self.model_parameters.copy() if self.model_parameters else {},
-        }
-
-        # Add keep_alive if specified in model_parameters
-        if self.model_parameters and "keep_alive" in self.model_parameters:
-            payload["keep_alive"] = self.model_parameters["keep_alive"]
-
-        # Add temperature and max_tokens to options if provided
-        if temperature is not None:
-            payload["options"]["temperature"] = temperature
-        if max_tokens is not None:
-            payload["options"]["num_predict"] = max_tokens
-
-        client = await self._get_http_client()
-        response = await client.post(api_url, json=payload, timeout=60.0)
-        response.raise_for_status()
-        response_data = response.json()
-
-        # Convert native response to OpenAI format
-        return self._response_converter.convert_native_response_to_openai(
-            response_data, model
-        )
+    async def __aexit__(self, *exc: object) -> None:
+        await self.aclose()
 
     async def check_health(self) -> tuple[bool, str]:
-        """
-        Check Ollama server health.
-
-        Delegates to health validator utility for health checking with caching.
-
-        Returns:
-            tuple[bool, str]: (is_healthy, message)
-        """
         return await self._health_validator.check_health()
 
     async def validate_model_available(self, model: str) -> tuple[bool, str]:
-        """
-        Validate if a model is available on the Ollama server.
-
-        Delegates to health validator utility for model validation with caching.
-
-        Args:
-            model: The model name to validate
-
-        Returns:
-            tuple[bool, str]: (is_available, message)
-        """
         return await self._health_validator.validate_model_available(model)
-
-    def _messages_to_prompt(self, messages: list[ChatCompletionMessageParam]) -> str:
-        """
-        Convert OpenAI messages format to a simple prompt for native API.
-
-        Compatibility method that delegates to the response converter utility.
-
-        Args:
-            messages: List of chat completion messages in OpenAI format
-
-        Returns:
-            str: Formatted prompt string for Ollama native API
-        """
-        return self._response_converter.messages_to_prompt(messages)

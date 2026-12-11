@@ -53,25 +53,27 @@ The Ollama configuration supports model-specific parameters that are passed dire
 
 ```yaml
 llm:
-  model: "deepseek-r1:7b"
+  model: "gemma4:12b"
   base_url: "http://localhost:11434/v1"
   temperature: 0.1
   max_tokens: 8192
+  request_timeout: 300     # Seconds per LLM call
   model_parameters:
-    num_ctx: 4096          # Context window size
-    num_predict: -1        # Number of tokens to predict
+    num_ctx: 16384         # Context window size
+    num_predict: 8192      # Hard ceiling on output tokens per call
     repeat_penalty: 1.1    # Penalty for repeating tokens
     top_k: 40             # Limit token selection to top K
     top_p: 0.9            # Cumulative probability cutoff
 ```
 
 **Supported Ollama Model Parameters:**
-- `num_ctx`: Context window size (number of tokens to consider)
-- `num_predict`: Number of tokens to predict (-1 for unlimited)
+- `num_ctx`: Context window size (default 16384). GGUF models reject prompts longer than this with `OllamaContextOverflowError`; MLX models do not enforce it.
+- `num_predict`: Hard ceiling on output tokens per call. Each call sends `min(max_tokens, num_predict)`; `-1`, `0`, or unset means the client default of 8192, not unlimited.
 - `repeat_penalty`: Penalty for repeating tokens (1.0 = no penalty)
 - `top_k`: Limit next token selection to K most probable tokens
 - `top_p`: Cumulative probability cutoff for token selection
-- `temperature`: Model-level temperature (can override general temperature)
+- `temperature`: Model-level temperature; overrides `llm.temperature` when set
+- `keep_alive`: How long Ollama keeps the model loaded (sent as a top-level request field, not an option)
 - `seed`: Random seed for reproducible outputs
 - `stop`: Array of stop sequences
 

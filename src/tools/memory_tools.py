@@ -266,11 +266,12 @@ async def delete_episode(uuid: str) -> SuccessResponse | ErrorResponse:
         return ErrorResponse(error=f"Error deleting episode: {error_msg}")
 
 
-async def clear_graph() -> SuccessResponse | ErrorResponse:
-    """Clear all data from the graph memory and rebuild indices."""
-    global graphiti_client
+async def clear_graph(group_id: str | None = None) -> SuccessResponse | ErrorResponse:
+    """Delete all data for one group_id. Other groups sharing the database are untouched.
 
-    # Check initialization state first
+    Args:
+        group_id: The group to clear. Defaults to the server's configured group_id.
+    """
     if not initialization_manager.is_ready:
         not_ready_info = initialization_manager.get_not_ready_response()
         return ErrorResponse(error=not_ready_info["error"], details=not_ready_info)
@@ -278,18 +279,17 @@ async def clear_graph() -> SuccessResponse | ErrorResponse:
     if graphiti_client is None:
         return ErrorResponse(error="Graphiti client not initialized")
 
+    target = group_id if group_id is not None else (config.group_id if config else None)
+    if not target or not target.strip():
+        return ErrorResponse(
+            error="clear_graph requires a non-empty group_id; refusing to clear the whole graph"
+        )
+
     try:
-        # We've already checked that graphiti_client is not None above
-        assert graphiti_client is not None
-
-        # Use cast to help the type checker understand that graphiti_client is not None
         client = cast(Graphiti, graphiti_client)
-
-        # clear_data is already imported at the top
-        await clear_data(client.driver)
-        await client.build_indices_and_constraints()
-        return SuccessResponse(message="Graph cleared successfully and indices rebuilt")
+        await clear_data(client.driver, group_ids=[target])
+        return SuccessResponse(message=f"Cleared all data for group '{target}'")
     except Exception as e:
         error_msg = str(e)
-        logger.error(f"Error clearing graph: {error_msg}")
+        logger.error(f"Error clearing group '{target}': {error_msg}")
         return ErrorResponse(error=f"Error clearing graph: {error_msg}")

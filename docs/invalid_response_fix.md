@@ -1,3 +1,5 @@
+> **Superseded (2026-12-10).** This investigation describes the previous `OllamaClient`, which subclassed `BaseOpenAIClient` and faked OpenAI responses (`_create_completion`, `MockResponse`). That client was replaced by a native `/api/chat` client that sends the response schema as Ollama's `format`. See [discovery/ollama-native-chat-client.md](discovery/ollama-native-chat-client.md). Kept for history only.
+
 # Invalid Response from LLM Error - Research and Fix Plan
 
 ## Executive Summary
