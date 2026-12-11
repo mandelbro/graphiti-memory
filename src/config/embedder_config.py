@@ -10,7 +10,6 @@ import logging
 import os
 from typing import Any
 
-from graphiti_core.embedder.azure_openai import AzureOpenAIEmbedderClient
 from graphiti_core.embedder.client import EmbedderClient
 from graphiti_core.embedder.openai import OpenAIEmbedder, OpenAIEmbedderConfig
 from openai import AsyncAzureOpenAI
@@ -36,6 +35,19 @@ DEFAULT_OPENAI_EMBEDDER_MODEL = "text-embedding-3-small"
 GRAPHITI_DEFAULT_EMBEDDING_DIM = 1024
 
 
+class MissingEmbedderDimension(ValueError):
+    """E17: the resolved embedder has no explicit dimension (raised at config load and by
+    embedding_profile.identity_from_config)."""
+
+    def __init__(self, provider: str):
+        super().__init__(
+            f"embedder: provider {provider} has no explicit dimension (E17). Set "
+            f"embedder.dimension in config/providers/{provider}.local.yml to the model's native "
+            "length (1536 for text-embedding-3-small, 3072 for text-embedding-3-large); the "
+            "native length is not known without an embed call, so it is never guessed."
+        )
+
+
 def _optional_int(value: Any) -> int | None:
     return int(value) if value is not None else None
 
@@ -52,7 +64,7 @@ class GraphitiEmbedderConfig(BaseModel):
     api_key: str | None = None
     # OpenAI (and OpenAI-compatible gateway) base URL; None means the SDK default
     base_url: str | None = None
-    # Truncation size for openai/azure_openai; None means native length (azure only)
+    # Truncation size for openai/azure_openai; azure_openai requires it (E17)
     embedding_dim: int | None = None
     azure_openai_endpoint: str | None = None
     azure_openai_deployment_name: str | None = None
@@ -188,6 +200,8 @@ class GraphitiEmbedderConfig(BaseModel):
                     "embedder: azure_openai needs AZURE_OPENAI_EMBEDDING_API_KEY or "
                     "OPENAI_API_KEY, or AZURE_OPENAI_USE_MANAGED_IDENTITY=true"
                 )
+            if self.embedding_dim is None:
+                raise MissingEmbedderDimension(self.provider)
 
     @classmethod
     def from_yaml_and_env(cls) -> "GraphitiEmbedderConfig":
@@ -238,16 +252,14 @@ class GraphitiEmbedderConfig(BaseModel):
             )
 
         if self.provider == "azure_openai":
-            azure_client = self._azure_client()
-            if self.embedding_dim is None:
-                return AzureOpenAIEmbedderClient(
-                    azure_client=azure_client, model=self.model
-                )
+            assert (
+                self.embedding_dim is not None
+            )  # guaranteed by validate_credentials() (E17)
             return OpenAIEmbedder(
                 config=OpenAIEmbedderConfig(
                     embedding_model=self.model, embedding_dim=self.embedding_dim
                 ),
-                client=azure_client,
+                client=self._azure_client(),
             )
 
         assert self.api_key is not None  # guaranteed by validate_credentials()

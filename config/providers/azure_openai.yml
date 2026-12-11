@@ -36,5 +36,7 @@ llm:
 embedder:
   # Basic embedder configuration
   model: "text-embedding-3-small"
-  # Truncate vectors to this size. Unset keeps native length (no truncation).
+  # dimension is required; set it to the model's native length (1536 for
+  # text-embedding-3-small, 3072 for text-embedding-3-large) in azure_openai.local.yml.
+  # The server refuses to start without it.
   # dimension: 1536

@@ -9,7 +9,6 @@ from typing import cast
 
 import pytest
 import yaml
-from graphiti_core.embedder.azure_openai import AzureOpenAIEmbedderClient
 from graphiti_core.embedder.openai import OpenAIEmbedder
 from graphiti_core.llm_client.openai_client import OpenAIClient
 from openai import AsyncAzureOpenAI
@@ -192,12 +191,12 @@ def test_17_azure_with_dimension_wraps_azure_client_in_openai_embedder(
     assert isinstance(embedder.client, AsyncAzureOpenAI)
 
 
-def test_17_azure_committed_files_only_keeps_untruncated_azure_client(
+def test_17_azure_committed_files_only_is_refused_for_want_of_a_dimension(
     azure_embedder_env,
 ):
-    embedder = GraphitiEmbedderConfig.from_yaml_and_env().create_client()
-
-    assert isinstance(embedder, AzureOpenAIEmbedderClient)
+    # Revision 6 / E17: the untruncated-native-length Azure branch no longer exists.
+    with pytest.raises(ValueError, match="embedder.dimension"):
+        GraphitiEmbedderConfig.from_yaml_and_env()
 
 
 def test_18_yaml_dimension_conflicting_with_embedding_dim_env_warns_once(

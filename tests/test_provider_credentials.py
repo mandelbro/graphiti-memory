@@ -34,6 +34,13 @@ def _select(monkeypatch, role: str, provider: str) -> None:
     monkeypatch.setenv(f"{role.upper()}_PROVIDER", provider)
 
 
+def _azure_embedder_dimension(config_dir) -> None:
+    # E17 (Revision 6): an azure embedder must set its dimension explicitly.
+    (config_dir / "providers" / "azure_openai.local.yml").write_text(
+        "embedder:\n  dimension: 1536\n"
+    )
+
+
 @pytest.mark.parametrize("entry_point", ENTRY_POINTS)
 @pytest.mark.parametrize("role", ROLES)
 @pytest.mark.parametrize("key", [None, "abc"], ids=["unset", "docker-placeholder"])
@@ -86,6 +93,7 @@ def test_30_azure_role_without_a_deployment_name_names_the_env_var(
 
 
 def test_30b_embedder_falls_back_to_the_llm_deployment_name(provider_env, monkeypatch):
+    _azure_embedder_dimension(provider_env)
     _select(monkeypatch, "embedder", "azure_openai")
     monkeypatch.setenv("AZURE_OPENAI_ENDPOINT", "https://az.test")
     monkeypatch.setenv("AZURE_OPENAI_DEPLOYMENT_NAME", "shared-deployment")
@@ -98,6 +106,7 @@ def test_30b_embedder_falls_back_to_the_llm_deployment_name(provider_env, monkey
 
 @pytest.fixture
 def azure_without_credentials(provider_env, monkeypatch):
+    _azure_embedder_dimension(provider_env)
     monkeypatch.setenv("AZURE_OPENAI_ENDPOINT", "https://az.test")
     monkeypatch.setenv("AZURE_OPENAI_DEPLOYMENT_NAME", "deploy")
 
