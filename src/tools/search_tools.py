@@ -20,10 +20,9 @@ from src.config import GraphitiConfig
 from src.models import (
     ErrorResponse,
     FactSearchResponse,
-    NodeResult,
     NodeSearchResponse,
 )
-from src.utils import format_fact_result
+from src.utils import format_fact_result, format_node_result
 from src.utils.initialization_state import initialization_manager
 
 # Get logger for this module
@@ -101,18 +100,7 @@ async def search_memory_nodes(
             return NodeSearchResponse(message="No relevant nodes found", nodes=[])
 
         # Format the node results
-        formatted_nodes: list[NodeResult] = [
-            NodeResult(
-                uuid=node.uuid,
-                name=node.name,
-                summary=getattr(node, "summary", ""),
-                labels=getattr(node, "labels", []),
-                group_id=node.group_id,
-                created_at=node.created_at.isoformat(),
-                attributes=getattr(node, "attributes", {}),
-            )
-            for node in search_results.nodes
-        ]
+        formatted_nodes = [format_node_result(node) for node in search_results.nodes]
 
         return NodeSearchResponse(
             message="Nodes retrieved successfully", nodes=formatted_nodes
