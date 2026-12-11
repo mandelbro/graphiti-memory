@@ -1,6 +1,8 @@
 """Fixtures for the Ollama client tests (helpers in tests/ollama_harness.py)."""
 
+import shutil
 from collections.abc import AsyncIterator, Callable
+from pathlib import Path
 
 import httpx
 import pytest
@@ -8,6 +10,8 @@ from graphiti_core.llm_client.client import LLMClient
 from graphiti_core.llm_client.config import LLMConfig
 from tenacity import wait_none
 
+from src.config import provider_selection
+from src.config_loader import config_loader
 from src.ollama_client import OllamaClient
 from tests.ollama_harness import BASE_URL, Recorder, chat_ok
 
@@ -20,6 +24,63 @@ def no_retry_wait(monkeypatch):
         "wait",
         wait_none(),
     )
+
+
+@pytest.fixture(autouse=True)
+def reset_alias_warning(monkeypatch):
+    # D4: the USE_OLLAMA deprecation warning fires once per process; reset it per test.
+    monkeypatch.setattr(provider_selection, "_alias_warned", False)
+
+
+_PROVIDER_ENV_VARS = (
+    "LLM_PROVIDER",
+    "EMBEDDER_PROVIDER",
+    "USE_OLLAMA",
+    "OPENAI_API_KEY",
+    "OPENAI_BASE_URL",
+    "OPENAI_ENABLE_TEMPERATURE",
+    "EMBEDDING_DIM",
+    "EMBEDDER_MODEL_NAME",
+    "MODEL_NAME",
+    "SMALL_MODEL_NAME",
+    "LLM_TEMPERATURE",
+    "LLM_MAX_TOKENS",
+    "OLLAMA_BASE_URL",
+    "OLLAMA_LLM_MODEL",
+    "OLLAMA_EMBEDDING_MODEL",
+    "OLLAMA_EMBEDDING_DIM",
+    "AZURE_OPENAI_ENDPOINT",
+    "AZURE_OPENAI_EMBEDDING_ENDPOINT",
+    "AZURE_OPENAI_DEPLOYMENT_NAME",
+    "AZURE_OPENAI_EMBEDDING_DEPLOYMENT_NAME",
+    "AZURE_OPENAI_API_VERSION",
+    "AZURE_OPENAI_EMBEDDING_API_VERSION",
+    "AZURE_OPENAI_EMBEDDING_API_KEY",
+    "AZURE_OPENAI_USE_MANAGED_IDENTITY",
+)
+
+_REPO_CONFIG = Path(__file__).resolve().parent.parent / "config"
+
+
+@pytest.fixture
+def provider_env(monkeypatch, tmp_path) -> Path:
+    """Isolated config dir holding only the committed YAML files, with provider env cleared.
+
+    Personal `*.local.yml` files and the real environment never leak into a test.
+    Returns the temp config dir so tests can add `models.local.yml` / `providers/*.local.yml`.
+    """
+    for var in _PROVIDER_ENV_VARS:
+        monkeypatch.delenv(var, raising=False)
+    config_dir = tmp_path / "config"
+    (config_dir / "providers").mkdir(parents=True)
+    shutil.copy(_REPO_CONFIG / "models.yml", config_dir / "models.yml")
+    for name in ("ollama", "openai", "azure_openai"):
+        shutil.copy(
+            _REPO_CONFIG / "providers" / f"{name}.yml",
+            config_dir / "providers" / f"{name}.yml",
+        )
+    monkeypatch.setattr(config_loader, "config_dir", config_dir)
+    return config_dir
 
 
 @pytest.fixture

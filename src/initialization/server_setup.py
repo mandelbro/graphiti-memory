@@ -12,6 +12,8 @@ from typing import TYPE_CHECKING
 
 from mcp.server.fastmcp import FastMCP
 
+from src.config.provider_selection import VALID_PROVIDERS
+
 from ..utils.initialization_state import initialization_manager
 from .graphiti_client import initialize_graphiti
 
@@ -26,13 +28,8 @@ DEFAULT_EMBEDDER_MODEL = "nomic-embed-text"
 logger = logging.getLogger(__name__)
 
 
-async def initialize_server(
-    mcp: FastMCP,
-) -> tuple["MCPConfig", "GraphitiConfig", object]:
-    """Parse CLI arguments and initialize the Graphiti server configuration."""
-    # Import config classes here to avoid circular imports
-    from src.config import GraphitiConfig, MCPConfig
-
+def build_parser() -> argparse.ArgumentParser:
+    """Build the server's CLI parser (also used by tests to get realistic namespaces)."""
     parser = argparse.ArgumentParser(
         description="Run the Graphiti MCP server with optional LLM client"
     )
@@ -84,11 +81,24 @@ async def initialize_server(
         default=int(os.environ.get("MCP_SERVER_PORT", "8020")),
         help="Port to bind the MCP server to (default: MCP_SERVER_PORT environment variable or 8020)",
     )
+    # Provider selection (per role)
+    parser.add_argument(
+        "--llm-provider",
+        choices=VALID_PROVIDERS,
+        help="Provider for the LLM role (default: ollama)",
+    )
+    parser.add_argument(
+        "--embedder-provider",
+        choices=VALID_PROVIDERS,
+        help="Provider for the embedder role (default: ollama)",
+    )
     # Ollama configuration arguments
     parser.add_argument(
         "--use-ollama",
         type=lambda x: x.lower() == "true",
-        help="Use Ollama for LLM and embeddings (default: true)",
+        help="DEPRECATED: use --llm-provider and --embedder-provider. "
+        "true selects ollama for both roles; any other value selects openai "
+        "(or azure_openai when an Azure endpoint is set).",
     )
     parser.add_argument(
         "--ollama-base-url",
@@ -107,8 +117,17 @@ async def initialize_server(
         type=int,
         help="Ollama embedding dimension (default: 768)",
     )
+    return parser
 
-    args = parser.parse_args()
+
+async def initialize_server(
+    mcp: FastMCP,
+) -> tuple["MCPConfig", "GraphitiConfig", object]:
+    """Parse CLI arguments and initialize the Graphiti server configuration."""
+    # Import config classes here to avoid circular imports
+    from src.config import GraphitiConfig, MCPConfig
+
+    args = build_parser().parse_args()
 
     # Build configuration from CLI arguments and environment variables
     config = GraphitiConfig.from_cli_and_env(args)
@@ -132,7 +151,7 @@ async def initialize_server(
         logger.info(f"LLM temperature: {config.llm.temperature}")
         logger.info(f"LLM max tokens: {config.llm.max_tokens}")
     else:
-        logger.info(f"Using OpenAI/Azure OpenAI LLM: {config.llm.model}")
+        logger.info(f"Using {config.llm.provider} LLM: {config.llm.model}")
         logger.info(f"LLM temperature: {config.llm.temperature}")
         logger.info(f"LLM max tokens: {config.llm.max_tokens}")
 
@@ -141,7 +160,9 @@ async def initialize_server(
         logger.info(f"Using Ollama embedder: {config.embedder.ollama_embedding_model}")
         logger.info(f"Embedding dimension: {config.embedder.ollama_embedding_dim}")
     else:
-        logger.info(f"Using OpenAI/Azure OpenAI embedder: {config.embedder.model}")
+        logger.info(
+            f"Using {config.embedder.provider} embedder: {config.embedder.model}"
+        )
 
     # Initialize Graphiti
     graphiti_client = await initialize_graphiti(config)

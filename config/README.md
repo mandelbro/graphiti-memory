@@ -113,11 +113,42 @@ export OPENAI_API_KEY="your-api-key"
 export AZURE_OPENAI_ENDPOINT="https://your-resource.openai.azure.com/"
 
 # System configuration
-export USE_OLLAMA="true"
+# Which provider each role uses (not a provider setting; see "Provider selection" below)
+export LLM_PROVIDER="ollama"        # ollama | openai | azure_openai
+export EMBEDDER_PROVIDER="ollama"
 export NEO4J_PASSWORD="your-password"
 ```
 
-**Note**: Provider-specific settings (models, URLs, parameters) are no longer configurable via environment variables. Use local override files instead.
+**Note**: Provider-specific settings (models, URLs, parameters) are no longer configurable via environment variables. Use local override files instead. Choosing *which* provider a role uses is not a provider setting, so `LLM_PROVIDER` / `EMBEDDER_PROVIDER` (and the CLI flags) are allowed.
+
+## Provider selection
+
+`config/models.yml` documents the selector keys and sets no values. Put your choice in `config/models.local.yml` (gitignored):
+
+```yaml
+llm:
+  provider: openai        # ollama | openai | azure_openai
+embedder:
+  provider: ollama
+```
+
+Precedence per role, highest first: CLI flag (`--llm-provider`, `--embedder-provider`), env var (`LLM_PROVIDER`, `EMBEDDER_PROVIDER`; empty means unset), `models.local.yml`, `models.yml`, the deprecated `USE_OLLAMA` alias, then the default `ollama`. A role section that is not a mapping (for example `llm: openai`) is an error naming the file and the role, unless a higher-precedence source already decided the role.
+
+Each role then reads its settings from `providers/<provider>.yml` (`llm:` or `embedder:` section) plus `providers/<provider>.local.yml`:
+
+```yaml
+# providers/openai.local.yml
+llm:
+  base_url: "https://gateway.example.com/v1"   # OPENAI_BASE_URL still wins when set
+  ca_bundle: "/etc/ssl/corp-ca.pem"             # absolute path; openai and azure_openai only
+embedder:
+  dimension: 1024                                # truncate vectors; unset keeps today's behavior
+```
+
+- `dimension`: `openai` unset means `EMBEDDING_DIM`, else 1024; `azure_openai` unset means native length; `ollama` uses `OLLAMA_EMBEDDING_DIM` / `--ollama-embedding-dim`, then YAML, then 768. Never change the embedder on a group that already holds vectors.
+- `ca_bundle`: a PEM file or CA directory; verification is never disabled; an error on an `ollama` role.
+- Credentials are validated at startup (real `OPENAI_API_KEY` for `openai`; endpoint, deployment and key or managed identity for `azure_openai`).
+- `config/` is baked into the Docker image: rebuild after editing `models.local.yml` or a provider `*.local.yml`.
 
 ## Configuration Examples
 
@@ -167,7 +198,7 @@ You can test your configuration by running:
 uv run src/graphiti_mcp_server.py --help
 
 # Test with specific provider
-USE_OLLAMA=true uv run src/graphiti_mcp_server.py --transport sse
+LLM_PROVIDER=ollama EMBEDDER_PROVIDER=ollama uv run src/graphiti_mcp_server.py --transport sse
 ```
 
 Check the logs to see which configuration values are being used.

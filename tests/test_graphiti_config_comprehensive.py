@@ -122,7 +122,7 @@ class TestGraphitiConfigComprehensive:
 
         with pytest.raises(
             ValueError,
-            match="AZURE_OPENAI_DEPLOYMENT_NAME environment variable not set",
+            match="llm: AZURE_OPENAI_DEPLOYMENT_NAME must be set",
         ):
             GraphitiLLMConfig.from_env()
 
@@ -239,7 +239,7 @@ class TestGraphitiConfigComprehensive:
     def test_graphiti_llm_config_create_client_ollama(self):
         """Test creating Ollama client from configuration."""
         config = GraphitiLLMConfig(
-            use_ollama=True,
+            provider="ollama",
             ollama_llm_model="test-model:7b",
             ollama_base_url="http://localhost:11434/v1",
             temperature=0.5,
@@ -264,7 +264,7 @@ class TestGraphitiConfigComprehensive:
     def test_graphiti_llm_config_create_client_openai(self):
         """Test creating OpenAI client from configuration."""
         config = GraphitiLLMConfig(
-            use_ollama=False,
+            provider="openai",
             api_key="test-key",
             model="gpt-4",
             small_model="gpt-3.5-turbo",
@@ -280,13 +280,13 @@ class TestGraphitiConfigComprehensive:
     def test_graphiti_llm_config_create_client_openai_no_key(self):
         """Test creating OpenAI client without API key raises error."""
         config = GraphitiLLMConfig(
-            use_ollama=False,
+            provider="openai",
             api_key=None,  # No API key
             model="gpt-4",
         )
 
         with pytest.raises(
-            ValueError, match="OPENAI_API_KEY must be set when using OpenAI API"
+            ValueError, match="OPENAI_API_KEY is missing or a placeholder"
         ):
             config.create_client()
 

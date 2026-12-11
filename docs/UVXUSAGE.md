@@ -83,7 +83,8 @@ Before running, ensure you have the required services:
 
 1. **Set environment variables:**
    ```bash
-   export USE_OLLAMA=false
+   export LLM_PROVIDER=openai
+   export EMBEDDER_PROVIDER=openai
    export OPENAI_API_KEY=your_api_key_here
    export NEO4J_URI=bolt://localhost:7687
    export NEO4J_USER=neo4j

@@ -7,7 +7,6 @@ with proper validation and logging.
 
 import logging
 import os
-import re
 from typing import TYPE_CHECKING
 
 from graphiti_core import Graphiti
@@ -22,55 +21,6 @@ if TYPE_CHECKING:
 SEMAPHORE_LIMIT = int(os.getenv("SEMAPHORE_LIMIT", 10))
 
 logger = logging.getLogger(__name__)
-
-
-def _detect_ollama_configuration(config: "GraphitiConfig") -> bool:
-    """
-    Detect if the configuration specifies Ollama usage.
-
-    Uses multiple detection methods for robust identification:
-    1. Explicit use_ollama flag (primary method - both True and False are respected)
-    2. Base URL contains Ollama default port 11434 (fallback method)
-    3. Various URL format handling (localhost, 127.0.0.1, etc.)
-
-    Args:
-        config: The GraphitiConfig instance to check
-
-    Returns:
-        bool: True if Ollama configuration is detected, False otherwise
-    """
-    # Primary detection: explicit use_ollama flag
-    # If explicitly set to False, respect that decision even if URL patterns match
-    if hasattr(config.llm, "use_ollama"):
-        if config.llm.use_ollama:
-            logger.debug("Ollama detected via explicit use_ollama=True flag")
-            return True
-        else:
-            logger.debug("Ollama explicitly disabled via use_ollama=False flag")
-            return False
-
-    # Check for port 11434 in various URL formats
-    ollama_patterns = [
-        r":11434",  # Direct port match
-        r"localhost:11434",  # Localhost with port
-        r"127\.0\.0\.1:11434",  # Loopback with port
-        r"0\.0\.0\.0:11434",  # All interfaces with port
-    ]
-
-    # Fallback detection: check ollama_base_url for Ollama port 11434
-    if hasattr(config.llm, "ollama_base_url") and config.llm.ollama_base_url:
-        base_url = config.llm.ollama_base_url.lower()
-
-        for pattern in ollama_patterns:
-            if re.search(pattern, base_url):
-                logger.debug(f"Ollama detected via ollama_base_url pattern: {pattern}")
-                return True
-
-    # Note: We don't check a generic base_url attribute as it's not part of GraphitiLLMConfig
-    # The ollama_base_url check above handles Ollama URL detection
-
-    logger.debug("No Ollama configuration detected")
-    return False
 
 
 def _create_dummy_cross_encoder():
@@ -147,11 +97,11 @@ def _create_enhanced_ollama_client(config: "GraphitiConfig"):
 
 async def create_graphiti_client(config: "GraphitiConfig") -> Graphiti:
     """
-    Create Graphiti client with enhanced configuration override handling.
+    Create the Graphiti client from the per-role provider configuration.
 
-    This function implements the configuration override pattern to ensure all
-    Graphiti Core LLM operations use our enhanced clients instead of creating
-    their own client instances.
+    The LLM client and embedder come from `config.llm.create_client()` and
+    `config.embedder.create_client()`, so Graphiti Core never builds clients of its own.
+    The dummy cross-encoder is installed for every provider, as before.
 
     Args:
         config: The GraphitiConfig instance
@@ -160,67 +110,29 @@ async def create_graphiti_client(config: "GraphitiConfig") -> Graphiti:
         Graphiti: Configured Graphiti client
     """
     try:
-        # Detect and handle Ollama configuration
-        if _detect_ollama_configuration(config):
-            logger.info("Ollama configuration detected - using enhanced OllamaClient")
-
-            # Validate Ollama configuration
+        if config.llm.provider == "ollama":
             _validate_ollama_configuration(config)
-
-            # Create enhanced Ollama client with schema mapping
             llm_client = _create_enhanced_ollama_client(config)
-
-            # Create embedder client
-            embedder_client = config.embedder.create_client()
-
-            # Use shared dummy cross encoder
-            dummy_cross_encoder = _create_dummy_cross_encoder()
-
-            # Override Graphiti's internal LLM client creation by passing our enhanced client
-            graphiti_client = Graphiti(
-                uri=config.neo4j.uri,
-                user=config.neo4j.user,
-                password=config.neo4j.password,
-                llm_client=llm_client,  # Force use of our enhanced client
-                embedder=embedder_client,
-                cross_encoder=dummy_cross_encoder,
-                max_coroutines=SEMAPHORE_LIMIT,
-            )
-
-            logger.info("Graphiti client created with enhanced Ollama client override")
-
         else:
-            # Standard initialization for other LLM providers
-            logger.info("Using standard LLM provider configuration")
             llm_client = config.llm.create_client()
 
-            if not llm_client and config.use_custom_entities:
-                raise ValueError(
-                    "LLM client is required when custom entities are enabled. "
-                    "Please configure OPENAI_API_KEY or Ollama settings."
-                )
-
-            embedder_client = config.embedder.create_client()
-
-            # Use shared dummy cross encoder
-            dummy_cross_encoder = _create_dummy_cross_encoder()
-
-            graphiti_client = Graphiti(
-                uri=config.neo4j.uri,
-                user=config.neo4j.user,
-                password=config.neo4j.password,
-                llm_client=llm_client,
-                embedder=embedder_client,
-                cross_encoder=dummy_cross_encoder,
-                max_coroutines=SEMAPHORE_LIMIT,
-            )
-
+        graphiti_client = Graphiti(
+            uri=config.neo4j.uri,
+            user=config.neo4j.user,
+            password=config.neo4j.password,
+            llm_client=llm_client,
+            embedder=config.embedder.create_client(),
+            cross_encoder=_create_dummy_cross_encoder(),
+            max_coroutines=SEMAPHORE_LIMIT,
+        )
+        logger.info(
+            f"Graphiti client created: llm={config.llm.provider}, "
+            f"embedder={config.embedder.provider}"
+        )
         return graphiti_client
 
     except Exception as e:
-        logger.error(
-            f"Failed to create Graphiti client with configuration override: {e}"
-        )
+        logger.error(f"Failed to create Graphiti client: {e}")
         raise
 
 
@@ -269,7 +181,7 @@ async def initialize_graphiti(
         has_embedder = graphiti_client.embedder is not None
 
         if has_llm:
-            if _detect_ollama_configuration(config):
+            if config.llm.use_ollama:
                 logger.info(f"Using Ollama LLM model: {config.llm.ollama_llm_model}")
             else:
                 logger.info(f"Using OpenAI/Azure OpenAI model: {config.llm.model}")

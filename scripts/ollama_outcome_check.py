@@ -77,7 +77,8 @@ async def ingest_and_search() -> tuple[list, list, float]:
             GROUP,
         ],
         env={
-            "USE_OLLAMA": "true",
+            "LLM_PROVIDER": "ollama",
+            "EMBEDDER_PROVIDER": "ollama",
             "OLLAMA_BASE_URL": "http://localhost:11434/v1",
             "OLLAMA_LLM_MODEL": MODEL,
             "OLLAMA_EMBEDDING_MODEL": "nomic-embed-text",

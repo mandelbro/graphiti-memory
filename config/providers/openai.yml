@@ -6,7 +6,7 @@ llm:
   # Basic LLM configuration
   model: "gpt-5-mini"
   small_model: "gpt-5-nano"
-  base_url: "https://api.openai.com/v1"
+  # base_url: "https://gateway.example.com/v1"  # OpenAI-compatible gateway; OPENAI_BASE_URL still wins
   temperature: 0.1
   max_tokens: 25000
 
@@ -33,5 +33,6 @@ llm:
 embedder:
   # Basic embedder configuration
   model: "text-embedding-3-small"
-  base_url: "https://api.openai.com/v1"
-  dimension: 1536
+  # base_url: "https://gateway.example.com/v1"  # same rules as under llm
+  # Truncate vectors to this size. Unset keeps the previous behavior (EMBEDDING_DIM, else 1024).
+  # dimension: 1024

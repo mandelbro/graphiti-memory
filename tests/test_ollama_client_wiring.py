@@ -160,7 +160,7 @@ class TestConfigWiring:
 def _custom_config() -> GraphitiLLMConfig:
     # Every value differs from both the code defaults and the shipped YAML.
     return GraphitiLLMConfig(
-        use_ollama=True,
+        provider="ollama",
         ollama_llm_model="m1",
         temperature=0.4,
         max_tokens=2048,
