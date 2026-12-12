@@ -71,7 +71,7 @@ class MigrationProgress:
     target: EmbedderIdentity
     phase: Literal["reembed", "swap"]
     owner_id: str
-    lease_age_seconds: float               # computed from Neo4j datetime() (N2)
+    lease_age_seconds: float               # seconds since the lease was last renewed (acquire or fenced renewal), from Neo4j datetime() (N2, Revision 10)
     entities_done: int; entities_total: int
     facts_done: int; facts_total: int
     last_error: str | None; last_error_at: datetime | None
@@ -512,3 +512,6 @@ Lands last, after the guard exists, because it changes what an unconfigured inst
 
 **Revision 9 (2026-12-11, lead decision at the Batch 4b red gate, Zod finding):**
 - D9 step 4: heartbeat logging cadence. A lease found deleted gives one ERROR and the heartbeat stops; a failing renewal query logs per tick and retries. The write body continues in both cases.
+
+**Revision 10 (2026-12-12, lead decision at the Batch 5a2 red gate, Zod finding):**
+- `MigrationProgress.lease_age_seconds` is the seconds since the migration lease was last renewed, not the seconds since it lapsed. The profile stores `lease_renewed_at = datetime()`, set by acquire and by every fenced or drain renewal; the age is `datetime() - lease_renewed_at` on Neo4j's clock. A healthy live migration shows a few seconds, a dying one a growing number, and a stalled one an age above the lease length. `lease_renewed_at` is removed with the other migration fields at the flip, at abort and by `clear_graph`.
