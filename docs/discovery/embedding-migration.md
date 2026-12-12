@@ -5,7 +5,8 @@
 - **Target**: move every existing group from OpenAI `text-embedding-3-large` (truncated to 1024) to local Ollama `qwen3-embedding:0.6b`, with the dimension explicitly 1024.
 - **New files**:
   - `src/embedding_profile/profile.py`: profile, identity and state.
-  - `src/embedding_profile/leases.py`: the lock-first writer and migration leases.
+  - `src/embedding_profile/leases.py`: the lock-first writer leases.
+  - `src/embedding_profile/acquire.py`: acquiring the migration lease and draining writers (Revision 12).
   - `src/embedding_profile/migration.py`: re-embed and swap.
   - `src/embedding_profile/guard.py`: the tool-facing guard.
   - `src/embedding_profile/cli.py`: the CLI.
@@ -107,6 +108,8 @@ class Superseded(Exception): ...
 
 @asynccontextmanager
 async def writer_lease(driver, group_id, configured, *, kind: Literal["add", "delete", "clear"]) -> AsyncIterator[None]: ...  # D9
+
+# src/embedding_profile/acquire.py (Revision 12)
 async def acquire_migration(driver, group_id, target, *, owner_id: str, takeover: bool = False) -> str: ...  # D10.1; returns migration_id
 
 # src/embedding_profile/migration.py
@@ -518,3 +521,7 @@ Lands last, after the guard exists, because it changes what an unconfigured inst
 
 **Revision 11 (2026-12-12, lead decision after the Batch 5a2 green gate, Zod finding):**
 - A missing renewal time must never read as a healthy lease. When `lease_renewed_at` is absent, the age is measured from `migration_started_at`, which can only overstate it. When both are absent, `lease_age_seconds` is `None` and the stalled notice reads "lease age unknown". `MigrationProgress.lease_age_seconds` widens to `float | None`. A default on a health or freshness value leans toward "unknown" or the unsafe side, never toward the ideal value.
+
+**Revision 12 (2026-12-12, lead decision at the Batch 5b red gate):**
+- `acquire_migration` moves from `leases.py` to a new `src/embedding_profile/acquire.py`, a pure move to keep `leases.py` under the 400-line split point. Its signature and behaviour are unchanged.
+- Build order only: the same-target resume of a stalled migration (keeping `migration_id` and `migration_started_at`) and the phase dispatch land in Batch 5b, because tests 22 and 23 need a rerun to resume. Takeover, retarget, the drain timeout (E12) and the owner check on the drain renewal stay in Batch 5c.
