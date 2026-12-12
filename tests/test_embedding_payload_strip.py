@@ -7,7 +7,9 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from graphiti_core.edges import EntityEdge
 from graphiti_core.nodes import EntityNode
+from graphiti_core.search.search_config import SearchResults
 
+from src.embedding_profile import guard
 from src.models import FactSearchResponse, NodeSearchResponse
 from src.tools import search_tools
 
@@ -25,6 +27,12 @@ INJECTED = {
 
 @pytest.fixture
 def client(monkeypatch):
+    # The guard has its own tests; here every group is clean.
+    monkeypatch.setattr(
+        guard,
+        "check_groups",
+        AsyncMock(return_value=guard.GuardDecision(True, True, None)),
+    )
     fake = Mock(name="graphiti")
     monkeypatch.setattr(search_tools, "graphiti_client", fake)
     monkeypatch.setattr(search_tools, "config", SimpleNamespace(group_id="g"))
@@ -41,7 +49,7 @@ async def test_node_search_payload_drops_every_embedding_attribute(client):
         name_embedding=VEC,
         attributes=dict(INJECTED),
     )
-    client._search = AsyncMock(return_value=SimpleNamespace(nodes=[node]))
+    client.search_ = AsyncMock(return_value=SearchResults(nodes=[node]))
 
     response = await search_tools.search_memory_nodes("q")
 
@@ -61,7 +69,7 @@ async def test_fact_search_payload_drops_every_embedding_attribute(client):
         fact_embedding=VEC,
         attributes=dict(INJECTED),
     )
-    client.search = AsyncMock(return_value=[edge])
+    client.search_ = AsyncMock(return_value=SearchResults(edges=[edge]))
 
     response = await search_tools.search_memory_facts("q")
 

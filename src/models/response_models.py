@@ -15,6 +15,7 @@ class ErrorResponse(BaseModel):
 
     error: str
     details: dict[str, Any] | None = None
+    notice: str | None = None
 
 
 class SuccessResponse(BaseModel):
@@ -40,6 +41,7 @@ class NodeSearchResponse(BaseModel):
 
     message: str
     nodes: list[NodeResult]
+    notice: str | None = None
 
 
 class FactSearchResponse(BaseModel):
@@ -47,6 +49,7 @@ class FactSearchResponse(BaseModel):
 
     message: str
     facts: list[dict[str, Any]]
+    notice: str | None = None
 
 
 class EpisodeSearchResponse(BaseModel):

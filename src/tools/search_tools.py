@@ -10,13 +10,23 @@ import logging
 from typing import cast
 
 from graphiti_core import Graphiti
+from graphiti_core.search.search_config import (
+    EdgeReranker,
+    EdgeSearchMethod,
+    NodeReranker,
+    NodeSearchMethod,
+    SearchConfig,
+)
 from graphiti_core.search.search_config_recipes import (
+    EDGE_HYBRID_SEARCH_NODE_DISTANCE,
+    EDGE_HYBRID_SEARCH_RRF,
     NODE_HYBRID_SEARCH_NODE_DISTANCE,
     NODE_HYBRID_SEARCH_RRF,
 )
 from graphiti_core.search.search_filters import SearchFilters
 
 from src.config import GraphitiConfig
+from src.embedding_profile import guard
 from src.models import (
     ErrorResponse,
     FactSearchResponse,
@@ -40,6 +50,41 @@ def set_globals(client: Graphiti | None, server_config: GraphitiConfig) -> None:
     config = server_config
 
 
+_QUERY_VECTOR_RERANKERS = {
+    EdgeReranker.mmr: EdgeReranker.rrf,
+    EdgeReranker.cross_encoder: EdgeReranker.rrf,
+    NodeReranker.mmr: NodeReranker.rrf,
+    NodeReranker.cross_encoder: NodeReranker.rrf,
+}
+
+
+def build_search_config(
+    recipe: SearchConfig, *, vector_search: bool, limit: int
+) -> SearchConfig:
+    """Copy a recipe for one call; without vector search it keeps only BM25 (D11).
+
+    Methods other than BM25 are dropped, and MMR and cross-encoder rerankers become RRF. The
+    community scope is dropped: there are no Community nodes and communities are out of scope
+    (E15), so nothing is lost. The recipe itself is never mutated.
+    """
+    config = recipe.model_copy(deep=True)
+    config.limit = limit
+    if vector_search:
+        return config
+    if config.node_config:
+        config.node_config.search_methods = [NodeSearchMethod.bm25]
+        config.node_config.reranker = _QUERY_VECTOR_RERANKERS.get(
+            config.node_config.reranker, config.node_config.reranker
+        )
+    if config.edge_config:
+        config.edge_config.search_methods = [EdgeSearchMethod.bm25]
+        config.edge_config.reranker = _QUERY_VECTOR_RERANKERS.get(
+            config.edge_config.reranker, config.edge_config.reranker
+        )
+    config.community_config = None
+    return config
+
+
 async def search_memory_nodes(
     query: str,
     group_ids: list[str] | None = None,
@@ -61,6 +106,7 @@ async def search_memory_nodes(
     if graphiti_client is None:
         return ErrorResponse(error="Graphiti client not initialized")
 
+    notice: str | None = None
     try:
         # Use the provided group_ids or fall back to the default from config if none provided
         if group_ids is not None:
@@ -70,12 +116,17 @@ async def search_memory_nodes(
                 [config.group_id] if (config and config.group_id) else []
             )
 
-        # Configure the search
-        if center_node_uuid is not None:
-            search_config = NODE_HYBRID_SEARCH_NODE_DISTANCE.model_copy(deep=True)
-        else:
-            search_config = NODE_HYBRID_SEARCH_RRF.model_copy(deep=True)
-        search_config.limit = max_nodes
+        decision = await guard.check_groups(effective_group_ids)
+        notice = decision.notice
+
+        recipe = (
+            NODE_HYBRID_SEARCH_NODE_DISTANCE
+            if center_node_uuid is not None
+            else NODE_HYBRID_SEARCH_RRF
+        )
+        search_config = build_search_config(
+            recipe, vector_search=decision.vector_search, limit=max_nodes
+        )
 
         filters = SearchFilters()
         if entity != "":
@@ -87,8 +138,7 @@ async def search_memory_nodes(
         # Use cast to help the type checker understand that graphiti_client is not None
         client = cast(Graphiti, graphiti_client)
 
-        # Perform the search using the _search method
-        search_results = await client._search(
+        search_results = await client.search_(
             query=query,
             config=search_config,
             group_ids=effective_group_ids,
@@ -97,18 +147,20 @@ async def search_memory_nodes(
         )
 
         if not search_results.nodes:
-            return NodeSearchResponse(message="No relevant nodes found", nodes=[])
+            return NodeSearchResponse(
+                message="No relevant nodes found", nodes=[], notice=notice
+            )
 
         # Format the node results
         formatted_nodes = [format_node_result(node) for node in search_results.nodes]
 
         return NodeSearchResponse(
-            message="Nodes retrieved successfully", nodes=formatted_nodes
+            message="Nodes retrieved successfully", nodes=formatted_nodes, notice=notice
         )
     except Exception as e:
         error_msg = str(e)
         logger.error(f"Error searching nodes: {error_msg}")
-        return ErrorResponse(error=f"Error searching nodes: {error_msg}")
+        return ErrorResponse(error=f"Error searching nodes: {error_msg}", notice=notice)
 
 
 async def search_memory_facts(
@@ -128,6 +180,7 @@ async def search_memory_facts(
     if graphiti_client is None:
         return ErrorResponse(error="Graphiti client not initialized")
 
+    notice: str | None = None
     try:
         # Validate max_facts parameter
         if max_facts <= 0:
@@ -147,19 +200,34 @@ async def search_memory_facts(
         # Use cast to help the type checker understand that graphiti_client is not None
         client = cast(Graphiti, graphiti_client)
 
-        relevant_edges = await client.search(
-            group_ids=effective_group_ids,
+        decision = await guard.check_groups(effective_group_ids)
+        notice = decision.notice
+
+        recipe = (
+            EDGE_HYBRID_SEARCH_NODE_DISTANCE
+            if center_node_uuid is not None
+            else EDGE_HYBRID_SEARCH_RRF
+        )
+        search_results = await client.search_(
             query=query,
-            num_results=max_facts,
+            config=build_search_config(
+                recipe, vector_search=decision.vector_search, limit=max_facts
+            ),
+            group_ids=effective_group_ids,
             center_node_uuid=center_node_uuid,
+            search_filter=SearchFilters(),
         )
 
-        if not relevant_edges:
-            return FactSearchResponse(message="No relevant facts found", facts=[])
+        if not search_results.edges:
+            return FactSearchResponse(
+                message="No relevant facts found", facts=[], notice=notice
+            )
 
-        facts = [format_fact_result(edge) for edge in relevant_edges]
-        return FactSearchResponse(message="Facts retrieved successfully", facts=facts)
+        facts = [format_fact_result(edge) for edge in search_results.edges]
+        return FactSearchResponse(
+            message="Facts retrieved successfully", facts=facts, notice=notice
+        )
     except Exception as e:
         error_msg = str(e)
         logger.error(f"Error searching facts: {error_msg}")
-        return ErrorResponse(error=f"Error searching facts: {error_msg}")
+        return ErrorResponse(error=f"Error searching facts: {error_msg}", notice=notice)
