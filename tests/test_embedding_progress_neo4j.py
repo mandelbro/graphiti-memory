@@ -308,7 +308,7 @@ async def test_lease_age_restarts_with_every_fenced_batch(
             # Batch 1's fenced write renewed the lease 0.8 s ago; the acquire was 2.4 s ago.
             progress = (await status_of(neo4j_driver, group_id)).migration
             assert progress is not None
-            ages.append(progress.lease_age_seconds)
+            ages.append(age_of(progress))
 
     await migrate(
         neo4j_driver,
@@ -339,7 +339,7 @@ async def test_the_acquire_itself_stamps_the_lease_renewal(
             await asyncio.sleep(0.5)
             progress = (await status_of(neo4j_driver, group_id)).migration
             assert progress is not None
-            ages.append(progress.lease_age_seconds)
+            ages.append(age_of(progress))
 
     await migrate(
         neo4j_driver,

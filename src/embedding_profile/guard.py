@@ -171,9 +171,9 @@ def _describe(status: GroupStatus) -> str:
         )
     details = ""
     if progress:
-        details = (
-            f" Owner {progress.owner_id}, lease age {progress.lease_age_seconds:.0f} s"
-        )
+        age = progress.lease_age_seconds
+        lease_age = "unknown" if age is None else f"{age:.0f} s"
+        details = f" Owner {progress.owner_id}, lease age {lease_age}"
         details += (
             f", last error: {progress.last_error}." if progress.last_error else "."
         )
