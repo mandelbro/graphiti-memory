@@ -87,6 +87,7 @@ async def test_a_finished_migration_leaves_no_migration_fields_on_the_profile(
             "phase",
             "owner_id",
             "lease_until",
+            "lease_renewed_at",
             "migration_started_at",
             "target_model",
             "target_dimension",

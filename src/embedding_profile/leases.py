@@ -78,7 +78,8 @@ RETURN count(l) AS renewed
 
 _RENEW_MIGRATION_LEASE = """
 MATCH (p:EmbeddingProfile {group_id: $g}) WHERE p.owner_id = $owner_id
-SET p.lease_until = datetime() + duration({milliseconds: $ms})
+SET p.lease_until = datetime() + duration({milliseconds: $ms}),
+    p.lease_renewed_at = datetime()
 """
 
 _READ_PROFILE = """
@@ -94,7 +95,8 @@ WITH p, p.status AS prior_status, p.owner_id AS prior_owner, p.provider AS prior
 SET p.status = 'migrating', p.migration_id = $migration_id,
     p.target_provider = $target_provider, p.target_model = $target_model,
     p.target_dimension = $target_dimension, p.phase = 'reembed', p.owner_id = $owner_id,
-    p.lease_until = datetime() + duration({milliseconds: $ms}), p.migration_started_at = datetime(),
+    p.lease_until = datetime() + duration({milliseconds: $ms}), p.lease_renewed_at = datetime(),
+    p.migration_started_at = datetime(),
     p.prior_provider = prior_provider, p.prior_model = prior_model,
     p.prior_dimension = prior_dimension
 RETURN prior_status, prior_owner

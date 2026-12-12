@@ -48,7 +48,9 @@ class MigrationProgress:
     target: EmbedderIdentity
     phase: Literal["reembed", "swap"]
     owner_id: str
-    lease_age_seconds: float
+    lease_age_seconds: (
+        float | None
+    )  # None: neither a renewal nor a start time is recorded
     entities_done: int
     entities_total: int
     facts_done: int
@@ -115,6 +117,25 @@ RETURN p.provider AS provider, p.model AS model, p.dimension AS dimension, p.sta
          AS has_vectors
 """
 
+_PROGRESS_QUERY = """
+MATCH (p:EmbeddingProfile {group_id: $g})
+RETURN p.migration_id AS migration_id, p.target_provider AS target_provider,
+       p.target_model AS target_model, p.target_dimension AS target_dimension,
+       p.phase AS phase, p.owner_id AS owner_id,
+       p.last_error AS last_error, p.last_error_at AS last_error_at,
+       duration.inSeconds(
+         coalesce(p.lease_renewed_at, p.migration_started_at), coalesce($now, datetime())
+       ).milliseconds / 1000.0 AS lease_age_seconds,
+       COUNT { MATCH (e:Entity {group_id: $g}) WHERE e.name IS NOT NULL AND e.name <> '' }
+         AS entities_total,
+       COUNT { MATCH ()-[r:RELATES_TO {group_id: $g}]->() WHERE r.fact IS NOT NULL AND r.fact <> '' }
+         AS facts_total,
+       COUNT { MATCH (s:EmbeddingShadow {group_id: $g, kind: 'node', migration_id: p.migration_id}) }
+         AS node_shadows,
+       COUNT { MATCH (s:EmbeddingShadow {group_id: $g, kind: 'edge', migration_id: p.migration_id}) }
+         AS edge_shadows
+"""
+
 _PROBE_QUERY = """
 CALL {
   MATCH (e:Entity {group_id: $g}) WHERE e.name_embedding IS NOT NULL
@@ -131,6 +152,40 @@ MATCH (p:EmbeddingProfile) WHERE p.group_id IS NOT NULL RETURN p.group_id AS gro
 UNION
 MATCH (e:Entity) WHERE e.group_id IS NOT NULL RETURN DISTINCT e.group_id AS group_id
 """
+
+
+def _done(phase: str, total: int, shadows: int) -> int:
+    """Shadows written so far while re-embedding; total minus the shadows left while swapping."""
+    return max(total - shadows, 0) if phase == "swap" else shadows
+
+
+async def _migration_progress(
+    driver: GraphDriver, group_id: str, now: datetime | None
+) -> MigrationProgress | None:
+    records, _, _ = await driver.execute_query(
+        _PROGRESS_QUERY, params={"g": group_id, "now": now}
+    )
+    row = records[0]
+    if (
+        row["target_model"] is None
+    ):  # a profile without migration fields has no progress to show
+        return None
+    last_error_at = row["last_error_at"]
+    return MigrationProgress(
+        migration_id=row["migration_id"],
+        target=EmbedderIdentity(
+            row["target_provider"], row["target_model"], row["target_dimension"]
+        ),
+        phase=row["phase"],
+        owner_id=row["owner_id"],
+        lease_age_seconds=row["lease_age_seconds"],
+        entities_done=_done(row["phase"], row["entities_total"], row["node_shadows"]),
+        entities_total=row["entities_total"],
+        facts_done=_done(row["phase"], row["facts_total"], row["edge_shadows"]),
+        facts_total=row["facts_total"],
+        last_error=row["last_error"],
+        last_error_at=last_error_at.to_native() if last_error_at else None,
+    )
 
 
 async def get_group_status(
@@ -161,7 +216,12 @@ async def get_group_status(
     if probe:
         probed, _, _ = await driver.execute_query(_PROBE_QUERY, params={"g": group_id})
         sizes = [record["size"] for record in probed]
-    return GroupStatus(group_id, state, stored, configured, sizes, None)
+    migration = (
+        await _migration_progress(driver, group_id, now)
+        if state in ("migrating", "stalled")
+        else None
+    )
+    return GroupStatus(group_id, state, stored, configured, sizes, migration)
 
 
 async def list_group_statuses(

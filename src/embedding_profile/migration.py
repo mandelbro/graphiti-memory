@@ -27,7 +27,7 @@ RETURN p.writer_seq AS writer_seq
 _FENCE_AND_RENEW = """
 MATCH (p:EmbeddingProfile {group_id: $g}) WHERE p.owner_id = $me AND p.migration_id = $mid
 SET p.writer_seq = p.writer_seq + 1,
-    p.lease_until = datetime() + duration({milliseconds: $ms})
+    p.lease_until = datetime() + duration({milliseconds: $ms}), p.lease_renewed_at = datetime()
 RETURN p.writer_seq AS writer_seq
 """
 
@@ -113,7 +113,8 @@ _FLIP = """
 MATCH (p:EmbeddingProfile {group_id: $g})
 SET p.provider = p.target_provider, p.model = p.target_model,
     p.dimension = p.target_dimension, p.status = 'active'
-REMOVE p.migration_id, p.phase, p.owner_id, p.lease_until, p.migration_started_at,
+REMOVE p.migration_id, p.phase, p.owner_id, p.lease_until, p.lease_renewed_at,
+       p.migration_started_at,
        p.target_provider, p.target_model, p.target_dimension,
        p.prior_provider, p.prior_model, p.prior_dimension, p.last_error, p.last_error_at
 """
