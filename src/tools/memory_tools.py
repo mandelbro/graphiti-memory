@@ -20,6 +20,7 @@ from graphiti_core.utils.maintenance.graph_data_operations import clear_data
 from src.config import GraphitiConfig
 from src.embedding_profile import guard
 from src.embedding_profile.leases import WriteRefused, writer_lease
+from src.embedding_profile.profile import delete_group_records
 from src.models import ENTITY_TYPES, ErrorResponse, SuccessResponse
 from src.utils import episode_queues, process_episode_queue, queue_workers
 from src.utils.initialization_state import initialization_manager
@@ -322,8 +323,18 @@ async def clear_graph(group_id: str | None = None) -> SuccessResponse | ErrorRes
 
     try:
         client = cast(Graphiti, graphiti_client)
-        await clear_data(client.driver, group_ids=[target])
+        async with writer_lease(
+            client.driver, target, guard.configured_identity(), kind="clear"
+        ) as lease:
+            await clear_data(client.driver, group_ids=[target])
+            # Last: until the data is gone the profile keeps describing it (S2). The heartbeat
+            # stops first, because the records include the lease row it would renew (F2).
+            await lease.stop_heartbeat()
+            await delete_group_records(client.driver, target)
+        guard.invalidate(target)
         return SuccessResponse(message=f"Cleared all data for group '{target}'")
+    except WriteRefused as refused:
+        return ErrorResponse(error=refused.notice, notice=refused.notice)
     except Exception as e:
         error_msg = str(e)
         logger.error(f"Error clearing group '{target}': {error_msg}")

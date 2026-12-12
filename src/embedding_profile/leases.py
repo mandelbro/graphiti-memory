@@ -138,6 +138,16 @@ def _stored_identity(row: Any) -> EmbedderIdentity | None:
     return EmbedderIdentity(row["provider"], row["model"], row["dimension"])
 
 
+def _allowed(kind: str, state: str, row: Any) -> bool:
+    if kind == "add":
+        return state == "match"
+    if (
+        kind == "clear"
+    ):  # a stalled migration may be cleared away (F2); a live one may not
+        return row["status"] == "active" or state == "stalled"
+    return row["status"] == "active"
+
+
 def _refuse_unless_writable(
     row: Any, group_id: str, configured: EmbedderIdentity, kind: str
 ) -> None:
@@ -151,7 +161,7 @@ def _refuse_unless_writable(
     )
     if kind == "add" and row["created"] and row["has_vectors"]:
         state, stored = "unverified", None  # S2: never promote an unverified group
-    allowed = state == "match" if kind == "add" else row["status"] == "active"
+    allowed = _allowed(kind, state, row)
     if not allowed:
         status = GroupStatus(group_id, state, stored, configured, [], None)
         raise WriteRefused(notice_for([status]))
@@ -226,6 +236,18 @@ async def _log_if_profile_changed(
         )
 
 
+class LeaseHandle:
+    """Yielded by `writer_lease`; lets a body that is about to delete its own lease stop renewing it."""
+
+    def __init__(self, heartbeat: "asyncio.Task[None] | None" = None):
+        self._heartbeat = heartbeat
+
+    async def stop_heartbeat(self) -> None:
+        if self._heartbeat is not None:
+            self._heartbeat.cancel()
+            await asyncio.gather(self._heartbeat, return_exceptions=True)
+
+
 @asynccontextmanager
 async def writer_lease(
     driver: GraphDriver,
@@ -236,10 +258,7 @@ async def writer_lease(
     before_lease: Callable[[], Awaitable[None]] | None = None,
     lease_seconds: float = 300.0,
     heartbeat_seconds: float = 60.0,
-) -> AsyncIterator[None]:
-    if kind == "clear":
-        # @TODO Batch 4c adds the clear state check with its own tests.
-        raise NotImplementedError("writer_lease(kind='clear')")
+) -> AsyncIterator[LeaseHandle]:
     async with driver.transaction() as tx:
         if kind == "add":
             result = await tx.run(
@@ -268,18 +287,18 @@ async def writer_lease(
                 lease_seconds=lease_seconds,
             )
     if lease_id is None or before is None:
-        yield
+        yield LeaseHandle()
         return
     heartbeat = asyncio.create_task(
         _heartbeat(
             driver, lease_id, group_id, _millis(lease_seconds), heartbeat_seconds
         )
     )
+    handle = LeaseHandle(heartbeat)
     try:
-        yield
+        yield handle
     finally:
-        heartbeat.cancel()
-        await asyncio.gather(heartbeat, return_exceptions=True)
+        await handle.stop_heartbeat()
         try:
             await delete_lease(driver, lease_id)
         except Exception as exc:  # never mask the body's own exception
@@ -290,7 +309,8 @@ async def writer_lease(
                 type(exc).__name__,
                 exc,
             )
-        await _log_if_profile_changed(driver, group_id, kind, before)
+        if kind != "clear":  # the profile is deliberately gone after a clear (F2)
+            await _log_if_profile_changed(driver, group_id, kind, before)
 
 
 async def acquire_migration(

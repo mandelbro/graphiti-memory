@@ -231,19 +231,6 @@ async def exists(driver, label, uuid_):
     return await count(driver, f"MATCH {pattern} RETURN count(x) AS c", u=uuid_)
 
 
-@pytest.fixture
-async def other_group(neo4j_driver, group_id):
-    """A second group sharing the database, cleaned up like `group_id`."""
-    from graphiti_core.utils.maintenance.graph_data_operations import clear_data
-
-    from src.embedding_profile.profile import delete_group_records
-
-    group = group_id + "-b"
-    yield group
-    await clear_data(neo4j_driver, group_ids=[group])
-    await delete_group_records(neo4j_driver, group)
-
-
 @pytest.mark.parametrize("state", ["migrating", "stalled"])
 @pytest.mark.parametrize(("seed", "delete", "label", "node_class"), DELETES)
 async def test_a_delete_during_a_migration_is_refused_even_when_the_cache_says_match(
