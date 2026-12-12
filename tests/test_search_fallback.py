@@ -21,6 +21,7 @@ from graphiti_core.search.search_config import (
 )
 
 from src.embedding_profile import guard
+from src.embedding_profile.profile import EmbedderIdentity
 from src.graphiti_mcp_server import GRAPHITI_MCP_INSTRUCTIONS
 from src.models import ErrorResponse, FactSearchResponse, NodeSearchResponse
 from src.tools import search_tools
@@ -28,6 +29,7 @@ from src.tools.search_tools import build_search_config
 
 pytestmark = pytest.mark.unit
 
+CONFIGURED = EmbedderIdentity("ollama", "qwen3-embedding:0.6b", 1024)
 NOTICE = "Tell the user: group g has no embedder profile; results are keyword-only."
 FALL_BACK = guard.GuardDecision(allow_write=False, vector_search=False, notice=NOTICE)
 HYBRID = guard.GuardDecision(allow_write=True, vector_search=True, notice=None)
@@ -330,3 +332,50 @@ async def test_search_with_an_unconfigured_guard_is_an_error_not_a_hybrid_search
         assert isinstance(response, ErrorResponse)
         assert "not configured" in response.error
     client.search_.assert_not_awaited()
+
+
+# E11 through the real tools (Zod 3a concern): a failing guard query is a keyword-only
+# search with a notice, never an error response and never a hybrid search.
+@pytest.fixture
+def failing_guard(monkeypatch):
+    async def boom(*args, **kwargs):
+        raise RuntimeError("neo4j down")
+
+    monkeypatch.setattr(guard, "get_group_status", boom)
+    monkeypatch.setattr(guard, "list_group_statuses", boom)
+    guard.configure(object(), CONFIGURED)
+    yield
+    guard.reset()
+
+
+async def test_node_search_with_a_failing_guard_query_is_keyword_only_with_a_notice(
+    client, failing_guard
+):
+    client.search_.return_value = SearchResults(nodes=[make_node()])
+
+    response = await search_tools.search_memory_nodes("q", group_ids=["g"])
+
+    assert isinstance(response, NodeSearchResponse)
+    assert response.notice is not None and response.notice.startswith("Tell the user:")
+    assert "unknown" in response.notice
+    node_config = used_config(client).node_config
+    assert node_config is not None and node_config.search_methods == [
+        NodeSearchMethod.bm25
+    ]
+    assert [n.name for n in response.nodes] == ["Zorblax"]
+
+
+async def test_fact_search_with_a_failing_guard_query_is_keyword_only_with_a_notice(
+    client, failing_guard
+):
+    client.search_.return_value = SearchResults(edges=[make_edge()])
+
+    response = await search_tools.search_memory_facts("q", group_ids=["g"])
+
+    assert isinstance(response, FactSearchResponse)
+    assert response.notice is not None and "unknown" in response.notice
+    edge_config = used_config(client).edge_config
+    assert edge_config is not None and edge_config.search_methods == [
+        EdgeSearchMethod.bm25
+    ]
+    assert [f["fact"] for f in response.facts] == ["Zorblax likes pie"]

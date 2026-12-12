@@ -1,57 +1,18 @@
 """Guard decisions and notices (spec Batch 3a, tests 11-12; D4 search column, D7, D8)."""
 
-from datetime import UTC, datetime
-
 import pytest
 
 from src.embedding_profile import guard, profile
-from src.embedding_profile.profile import (
-    EmbedderIdentity,
-    GroupStatus,
-    MigrationProgress,
+from src.embedding_profile.profile import EmbedderIdentity
+from tests.embedding_fakes import (
+    CONFIGURED,
+    OLD,
+    FakeStore,
+    make_progress,
+    make_status,
 )
 
 pytestmark = pytest.mark.unit
-
-CONFIGURED = EmbedderIdentity("ollama", "qwen3-embedding:0.6b", 1024)
-OLD = EmbedderIdentity("ollama", "nomic-embed-text", 768)
-
-
-def make_status(group, state, stored=None, migration=None):
-    return GroupStatus(group, state, stored, CONFIGURED, [], migration)
-
-
-def make_progress(owner="srv-1", phase="reembed", lease_age=125.0, error=None):
-    return MigrationProgress(
-        migration_id="m1",
-        target=CONFIGURED,
-        phase=phase,
-        owner_id=owner,
-        lease_age_seconds=lease_age,
-        entities_done=1,
-        entities_total=3,
-        facts_done=0,
-        facts_total=2,
-        last_error=error,
-        last_error_at=datetime.now(UTC) if error else None,
-    )
-
-
-class FakeStore:
-    """Stands in for the group-status reads the guard delegates to profile.py."""
-
-    def __init__(self, *statuses):
-        self.statuses = {s.group_id: s for s in statuses}
-        self.get_calls: list[str] = []
-        self.list_calls = 0
-
-    async def get_group_status(self, driver, group_id, configured, **kwargs):
-        self.get_calls.append(group_id)
-        return self.statuses[group_id]
-
-    async def list_group_statuses(self, driver, configured, **kwargs):
-        self.list_calls += 1
-        return list(self.statuses.values())
 
 
 @pytest.fixture(autouse=True)
@@ -246,3 +207,37 @@ async def test_configuring_the_guard_after_a_reset_makes_it_usable_again(store):
     store(make_status("a", "match", CONFIGURED))  # configures the guard again
 
     assert (await guard.check_groups(["a"])).vector_search is True
+
+
+# D7 (Zod 3a concerns): the stored identity is named in every state, and a migration's
+# destination is its own target, which differs from the configured embedder after a retarget.
+@pytest.mark.parametrize("state", ["migrating", "stalled"])
+async def test_migration_notices_name_the_stored_identity(store, state):
+    notice = await notice_for(
+        store, make_status(f"g-{state}", state, OLD, make_progress())
+    )
+
+    assert str(OLD) in notice
+
+
+@pytest.mark.parametrize("state", ["migrating", "stalled"])
+async def test_migration_notices_name_the_migration_target_not_just_the_configured_embedder(
+    store, state
+):
+    elsewhere = EmbedderIdentity("ollama", "mid-migration-model", 512)
+    status = make_status(f"g-{state}", state, OLD, make_progress(target=elsewhere))
+
+    notice = await notice_for(store, status)
+
+    assert str(elsewhere) in notice
+    assert str(OLD) in notice
+    assert str(CONFIGURED) in notice  # D7: the configured embedder is always named
+
+
+@pytest.mark.parametrize("state", ["migrating", "stalled"])
+async def test_migration_notices_without_progress_still_name_stored_and_configured(
+    store, state
+):
+    notice = await notice_for(store, make_status(f"g-{state}", state, OLD, None))
+
+    assert str(OLD) in notice and str(CONFIGURED) in notice
