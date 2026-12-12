@@ -269,7 +269,7 @@ RETURN p, created, has_entity_vecs OR count(r) > 0 AS has_vectors
      - a clear that races a fresh acquire removes the profile, so the migrator fails with E16.
    - **Resolving the group:** `delete_episode(uuid)` and `delete_entity_edge(uuid)` resolve the target's `group_id` before entering `writer_lease`. If the uuid isn't found, they keep today's not-found error.
 3. **Lease creation.** In the same transaction, it creates `:EmbeddingWriterLease {lease_id, owner_id, kind, until: datetime() + duration('PT5M')}`.
-4. **Heartbeat (S3).** A background task renews `until` every 60 s, conditional on the lease still existing. If renewal fails, it logs an ERROR. **Residual risk (N2):** if renewal is impossible for more than 5 min (Neo4j unreachable, or the process suspended), a migration's drain may delete the lease while `add_episode` still runs. The only signal is the ERROR from step 5. This is accepted.
+4. **Heartbeat (S3).** A background task renews `until` every 60 s, conditional on the lease still existing. If renewal fails, it logs an ERROR. **Cadence (Revision 9):** if the conditional renewal matches no lease (it was deleted), the heartbeat logs exactly one ERROR and stops, because a deleted lease can never be renewed. If the renewal query itself fails (Neo4j unreachable), it logs one ERROR per failed tick and keeps trying. The write body is not interrupted in either case. **Residual risk (N2):** if renewal is impossible for more than 5 min (Neo4j unreachable, or the process suspended), a migration's drain may delete the lease while `add_episode` still runs. The only signal is the ERROR from step 5. This is accepted.
 5. **Exit.** In `finally`, it cancels the heartbeat and deletes the lease. For `kind='add'` and `kind='delete'`, it then re-reads the profile, and if the status or identity changed, it logs an ERROR naming the operation. `kind='clear'` skips the re-read, because the profile is deliberately gone (F2).
 6. **Refused episodes (N3).** When the queued `add_memory` closure gets `WriteRefused`, it logs an ERROR with the episode `name`, `source_description` and `group_id`, so the user can re-send it. The caller was already told "queued".
 
@@ -509,3 +509,6 @@ Lands last, after the guard exists, because it changes what an unconfigured inst
 
 **Revision 8 (2026-12-11, lead decision at the Batch 4a green gate, Zod finding):**
 - Test 19a: D10.1 already requires the migration's own lease to be renewed while it drains writer leases, but no test covered it. Without renewal, a drain longer than the 2-minute lease made the group read `stalled` while its migrator was alive, so the guard offered resume or abort and D4 allowed both.
+
+**Revision 9 (2026-12-11, lead decision at the Batch 4b red gate, Zod finding):**
+- D9 step 4: heartbeat logging cadence. A lease found deleted gives one ERROR and the heartbeat stops; a failing renewal query logs per tick and retries. The write body continues in both cases.
