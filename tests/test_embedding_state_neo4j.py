@@ -132,6 +132,22 @@ async def test_lease_in_the_database_future_is_migrating(neo4j_driver, group_id)
     ).state == "migrating"
 
 
+async def test_migration_of_a_group_that_had_no_profile_has_no_stored_identity(
+    neo4j_driver, group_id
+):
+    await put_profile(
+        neo4j_driver,
+        group_id,
+        status="migrating",
+        provider=None,
+        model=None,
+        dimension=None,
+        lease_until="2999-01-01T00:00:00Z",
+    )
+    status = await get_group_status(neo4j_driver, group_id, CONFIGURED)
+    assert (status.state, status.stored) == ("migrating", None)
+
+
 async def test_lease_in_the_database_past_is_stalled(neo4j_driver, group_id):
     await put_profile(
         neo4j_driver, group_id, status="migrating", lease_until="2000-01-01T00:00:00Z"

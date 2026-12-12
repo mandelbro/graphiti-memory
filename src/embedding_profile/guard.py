@@ -125,7 +125,7 @@ async def check_groups(group_ids: list[str] | None) -> GuardDecision:
     if not blocked and not unknown:
         return GuardDecision(allow_write=True, vector_search=True, notice=None)
     return GuardDecision(
-        allow_write=False, vector_search=False, notice=_notice(blocked, unknown)
+        allow_write=False, vector_search=False, notice=notice_for(blocked, unknown)
     )
 
 
@@ -189,7 +189,8 @@ def _describe_unreadable(groups: list[str]) -> str:
     return f"the embedder state of group {', '.join(groups)} could not be read, so it is unknown."
 
 
-def _notice(blocked: list[GroupStatus], unknown: list[str]) -> str:
+def notice_for(blocked: list[GroupStatus], unknown: list[str] | None = None) -> str:
+    unknown = unknown or []
     texts = [_describe(s) for s in blocked]
     if unknown:
         texts.append(_describe_unreadable(unknown))

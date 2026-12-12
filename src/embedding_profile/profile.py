@@ -85,10 +85,10 @@ def derive_state(
     has_vectors: bool,
     lease_expired: bool,
 ) -> GroupState:
-    if status is None or stored is None:
-        return "unverified" if has_vectors else "new"
     if status == "migrating":
         return "stalled" if lease_expired else "migrating"
+    if status is None or stored is None:
+        return "unverified" if has_vectors else "new"
     return "match" if stored.same_space(configured) else "mismatch"
 
 
@@ -147,7 +147,7 @@ async def get_group_status(
     row = records[0]
     stored = (
         EmbedderIdentity(row["provider"], row["model"], row["dimension"])
-        if row["status"] is not None
+        if row["model"] is not None
         else None
     )
     state = derive_state(

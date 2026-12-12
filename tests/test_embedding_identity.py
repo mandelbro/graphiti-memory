@@ -87,6 +87,9 @@ def test_identity_from_openai_config_uses_the_truncation_size():
         (ident(dimension=768), "active", True, False, "mismatch"),
         (ident(), "migrating", True, False, "migrating"),
         (ident(), "migrating", True, True, "stalled"),
+        # A migration begun on a group that had no profile has no stored identity (D10.1).
+        (None, "migrating", False, False, "migrating"),
+        (None, "migrating", False, True, "stalled"),
     ],
 )
 def test_all_six_states_are_derived(
