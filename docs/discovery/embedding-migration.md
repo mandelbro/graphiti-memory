@@ -411,6 +411,7 @@ The priority categories are **failure** (crash, resume, embedder errors) and **c
 17. **S2.** A group with vectors and no profile, where W runs with the cache bypassed: `WriteRefused` with the `unverified` notice, no profile created, and `add_episode` not called.
 18. **First write on a truly `new` group** creates one profile. Two concurrent first writes still create one.
 19. **S3.** A lease whose heartbeat runs past 5 min (`$now` advanced) remains unexpired. A lease whose heartbeat stopped expires, doesn't block acquire, and is deleted.
+19a. **Migration lease renewal during drain (Revision 8).** With a migration lease duration shorter than the drain (an injectable duration or the `$now` override), a migration still waiting on a live writer lease keeps the group `migrating`, never `stalled`, for the whole drain: the guard notice doesn't offer resume or abort, and a second `migrate` without `--takeover` and an `abort` both get E2.
 20. **Fenced delete.** `delete_entity_edge` during `migrating` returns E2, even when the cache says `match` (the cache is stale by injection).
 
 ### Batch 5: migration engine (D10) *(neo4j)*
@@ -505,3 +506,6 @@ Lands last, after the guard exists, because it changes what an unconfigured inst
 
 **Revision 7 (2026-12-11, lead decision at the Batch 3a red gate, raised by Ada):**
 - D11 and test 11: the guard checks the groups a call actually searches, after `group_ids` resolution, so a server's default group isn't put on keyword-only search by another group's state.
+
+**Revision 8 (2026-12-11, lead decision at the Batch 4a green gate, Zod finding):**
+- Test 19a: D10.1 already requires the migration's own lease to be renewed while it drains writer leases, but no test covered it. Without renewal, a drain longer than the 2-minute lease made the group read `stalled` while its migrator was alive, so the guard offered resume or abort and D4 allowed both.
