@@ -71,7 +71,7 @@ class MigrationProgress:
     target: EmbedderIdentity
     phase: Literal["reembed", "swap"]
     owner_id: str
-    lease_age_seconds: float               # seconds since the lease was last renewed (acquire or fenced renewal), from Neo4j datetime() (N2, Revision 10)
+    lease_age_seconds: float | None        # seconds since the lease was last renewed, from Neo4j datetime(); None = unknown (N2, Revisions 10-11)
     entities_done: int; entities_total: int
     facts_done: int; facts_total: int
     last_error: str | None; last_error_at: datetime | None
@@ -515,3 +515,6 @@ Lands last, after the guard exists, because it changes what an unconfigured inst
 
 **Revision 10 (2026-12-12, lead decision at the Batch 5a2 red gate, Zod finding):**
 - `MigrationProgress.lease_age_seconds` is the seconds since the migration lease was last renewed, not the seconds since it lapsed. The profile stores `lease_renewed_at = datetime()`, set by acquire and by every fenced or drain renewal; the age is `datetime() - lease_renewed_at` on Neo4j's clock. A healthy live migration shows a few seconds, a dying one a growing number, and a stalled one an age above the lease length. `lease_renewed_at` is removed with the other migration fields at the flip, at abort and by `clear_graph`.
+
+**Revision 11 (2026-12-12, lead decision after the Batch 5a2 green gate, Zod finding):**
+- A missing renewal time must never read as a healthy lease. When `lease_renewed_at` is absent, the age is measured from `migration_started_at`, which can only overstate it. When both are absent, `lease_age_seconds` is `None` and the stalled notice reads "lease age unknown". `MigrationProgress.lease_age_seconds` widens to `float | None`. A default on a health or freshness value leans toward "unknown" or the unsafe side, never toward the ideal value.
