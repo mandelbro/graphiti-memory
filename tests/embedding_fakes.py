@@ -1,6 +1,9 @@
-"""Shared fakes for the embedding guard tests."""
+"""Shared fakes for the embedding guard and migration tests."""
 
+import hashlib
 from datetime import UTC, datetime
+
+from graphiti_core.embedder.client import EmbedderClient
 
 from src.embedding_profile.profile import (
     EmbedderIdentity,
@@ -72,3 +75,35 @@ class FakeClock:
 
     def advance(self, seconds: float) -> None:
         self.now += seconds
+
+
+class FakeEmbedder(EmbedderClient):
+    """Text-dependent vectors that survive Neo4j's float32 storage exactly.
+
+    Every component is k / 1024 for an integer k below 1024, so a stored vector equals
+    `vector(text)` bit for bit, and two different texts (or models) never collide in practice.
+    """
+
+    def __init__(self, model: str, dimension: int):
+        self.model = model
+        self.dimension = dimension
+        self.calls: list[list[str]] = []
+        self.fail_on_call: int | None = None  # 1-based call number that raises
+        self.wrong_length: int | None = None  # every vector gets this length instead
+
+    def vector(self, text: str) -> list[float]:
+        length = self.wrong_length or self.dimension
+        digests = (
+            hashlib.sha256(f"{self.model}|{text}|{i}".encode()).digest()
+            for i in range(length)
+        )
+        return [int.from_bytes(d[:4], "big") % 1024 / 1024 for d in digests]
+
+    async def create(self, input_data):  # type: ignore[override]
+        return (await self.create_batch([str(input_data)]))[0]
+
+    async def create_batch(self, input_data_list):  # type: ignore[override]
+        self.calls.append(list(input_data_list))
+        if self.fail_on_call == len(self.calls):
+            raise ConnectionError(f"{self.model} is unreachable")
+        return [self.vector(text) for text in input_data_list]

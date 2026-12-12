@@ -1,0 +1,77 @@
+"""Seeding and reading helpers for the migration engine tests (Neo4j, throwaway DB only)."""
+
+from tests.embedding_fakes import FakeEmbedder
+
+ENTITY_NAMES = ("alpha", "beta", "gamma")
+FACT_TEXTS = ("alpha knows beta", "beta likes gamma")
+
+
+async def seed_graph(driver, group: str, embedder: FakeEmbedder) -> dict[str, str]:
+    """3 entities and 2 facts with distinct texts, vectors written the way graphiti writes them.
+
+    graphiti 0.32.1 stores vectors through db.create.setNodeVectorProperty (float32), so the
+    seeds do too: a seeded vector equals `embedder.vector(text)` exactly, with no float64 drift.
+    Returns {uuid: text} for every item.
+    """
+    texts: dict[str, str] = {}
+    for i, name in enumerate(ENTITY_NAMES):
+        uuid = f"{group}-e{i}"
+        texts[uuid] = name
+        await driver.execute_query(
+            "CREATE (e:Entity {uuid: $u, group_id: $g, name: $n, summary: '', "
+            "created_at: datetime()}) "
+            "WITH e CALL db.create.setNodeVectorProperty(e, 'name_embedding', $v) RETURN e",
+            params={"u": uuid, "g": group, "n": name, "v": embedder.vector(name)},
+        )
+    for i, fact in enumerate(FACT_TEXTS):
+        uuid = f"{group}-f{i}"
+        texts[uuid] = fact
+        await driver.execute_query(
+            "MATCH (a:Entity {uuid: $a}), (b:Entity {uuid: $b}) "
+            "CREATE (a)-[r:RELATES_TO {uuid: $u, group_id: $g, fact: $f, "
+            "created_at: datetime()}]->(b) "
+            "WITH r CALL db.create.setRelationshipVectorProperty(r, 'fact_embedding', $v) "
+            "RETURN r",
+            params={
+                "a": f"{group}-e{i}",
+                "b": f"{group}-e{i + 1}",
+                "u": uuid,
+                "g": group,
+                "f": fact,
+                "v": embedder.vector(fact),
+            },
+        )
+    return texts
+
+
+async def read_vectors(driver, group: str) -> dict[str, list[float] | None]:
+    """{uuid: vector} for every Entity and RELATES_TO of the group (None when unset)."""
+    nodes, _, _ = await driver.execute_query(
+        "MATCH (e:Entity {group_id: $g}) RETURN e.uuid AS u, e.name_embedding AS v",
+        params={"g": group},
+    )
+    edges, _, _ = await driver.execute_query(
+        "MATCH ()-[r:RELATES_TO {group_id: $g}]->() RETURN r.uuid AS u, r.fact_embedding AS v",
+        params={"g": group},
+    )
+    return {row["u"]: row["v"] for row in [*nodes, *edges]}
+
+
+def expected_vectors(texts: dict[str, str], embedder: FakeEmbedder):
+    return {uuid: embedder.vector(text) for uuid, text in texts.items()}
+
+
+async def shadow_count(driver, group: str) -> int:
+    records, _, _ = await driver.execute_query(
+        "MATCH (s:EmbeddingShadow {group_id: $g}) RETURN count(s) AS c",
+        params={"g": group},
+    )
+    return records[0]["c"]
+
+
+async def profile_row(driver, group: str) -> dict:
+    records, _, _ = await driver.execute_query(
+        "MATCH (p:EmbeddingProfile {group_id: $g}) RETURN properties(p) AS p",
+        params={"g": group},
+    )
+    return dict(records[0]["p"])

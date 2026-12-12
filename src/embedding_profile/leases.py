@@ -28,6 +28,10 @@ class WriteRefused(Exception):
         self.notice = notice
 
 
+class Superseded(Exception):
+    """A fenced transaction matched no row: another owner took over, or the profile is gone (E16)."""
+
+
 class MigrationBusy(Exception):
     def __init__(self, notice: str):
         super().__init__(notice)

@@ -1,0 +1,288 @@
+"""The migration engine (spec D10).
+
+Every transaction after the acquire starts with the fence (D10.2): it matches the profile on
+this run's owner_id and migration_id, and a miss raises `Superseded` before anything is written.
+All time decisions (lease renewal, expiry) are Cypher `datetime()`; Python only sleeps.
+"""
+
+import asyncio
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+from graphiti_core.driver.driver import GraphDriver
+from graphiti_core.embedder.client import EmbedderClient
+
+from src.embedding_profile.leases import Superseded, acquire_migration
+from src.embedding_profile.profile import (
+    EmbedderIdentity,
+    GroupStatus,
+    get_group_status,
+)
+
+_FENCE = """
+MATCH (p:EmbeddingProfile {group_id: $g}) WHERE p.owner_id = $me AND p.migration_id = $mid
+SET p.writer_seq = p.writer_seq + 1
+RETURN p.writer_seq AS writer_seq
+"""
+_FENCE_AND_RENEW = """
+MATCH (p:EmbeddingProfile {group_id: $g}) WHERE p.owner_id = $me AND p.migration_id = $mid
+SET p.writer_seq = p.writer_seq + 1,
+    p.lease_until = datetime() + duration({milliseconds: $ms})
+RETURN p.writer_seq AS writer_seq
+"""
+
+_UNSHADOWED = {
+    "node": """
+MATCH (e:Entity {group_id: $g})
+WHERE e.name IS NOT NULL AND e.name <> ''
+  AND NOT EXISTS { MATCH (:EmbeddingShadow {target_uuid: e.uuid, kind: 'node', migration_id: $mid}) }
+RETURN e.uuid AS uuid, e.name AS text LIMIT $n
+""",
+    "edge": """
+MATCH ()-[r:RELATES_TO {group_id: $g}]->()
+WHERE r.fact IS NOT NULL AND r.fact <> ''
+  AND NOT EXISTS { MATCH (:EmbeddingShadow {target_uuid: r.uuid, kind: 'edge', migration_id: $mid}) }
+RETURN r.uuid AS uuid, r.fact AS text LIMIT $n
+""",
+}
+
+# MERGE on (target_uuid, kind) alone is correct only because a retarget deletes every shadow of
+# the group first (D10.1, 5c); a lazier retarget must change this key.
+_WRITE_SHADOWS = """
+UNWIND $rows AS row
+MERGE (s:EmbeddingShadow {target_uuid: row.uuid, kind: $kind})
+SET s.group_id = $g, s.model = $model, s.dimension = $dimension, s.migration_id = $mid
+WITH s, row
+CALL db.create.setNodeVectorProperty(s, 'vec', row.vec)
+RETURN count(s) AS written
+"""
+
+_DELETE_ORPHANS = """
+MATCH (s:EmbeddingShadow {group_id: $g, migration_id: $mid})
+WHERE (s.kind = 'node'
+       AND NOT EXISTS { MATCH (:Entity {uuid: s.target_uuid, group_id: $g}) })
+   OR (s.kind = 'edge'
+       AND NOT EXISTS { MATCH ()-[:RELATES_TO {uuid: s.target_uuid, group_id: $g}]->() })
+DELETE s
+RETURN count(s) AS deleted
+"""
+
+_SET_SWAP_PHASE = "MATCH (p:EmbeddingProfile {group_id: $g}) SET p.phase = 'swap'"
+
+_RECORD_ERROR = """
+MATCH (p:EmbeddingProfile {group_id: $g})
+SET p.last_error = $error, p.last_error_at = datetime()
+"""
+
+_SWAP_BATCH = """
+MATCH (s:EmbeddingShadow {group_id: $g, migration_id: $mid})
+WITH s LIMIT $n
+CALL {
+  WITH s
+  WITH s WHERE s.kind = 'node'
+  OPTIONAL MATCH (e:Entity {uuid: s.target_uuid, group_id: $g})
+  WITH s, e WHERE e IS NOT NULL
+  CALL db.create.setNodeVectorProperty(e, 'name_embedding', s.vec)
+  RETURN count(*) AS nodes_set
+}
+CALL {
+  WITH s
+  WITH s WHERE s.kind = 'edge'
+  OPTIONAL MATCH ()-[r:RELATES_TO {uuid: s.target_uuid, group_id: $g}]->()
+  WITH s, r WHERE r IS NOT NULL
+  CALL db.create.setRelationshipVectorProperty(r, 'fact_embedding', s.vec)
+  RETURN count(*) AS edges_set
+}
+WITH s, nodes_set, edges_set
+DELETE s
+RETURN count(*) AS swapped
+"""
+
+_CLEAR_EMPTY_TEXT_VECTORS = (
+    """
+MATCH (e:Entity {group_id: $g}) WHERE e.name IS NULL OR e.name = ''
+REMOVE e.name_embedding
+""",
+    """
+MATCH ()-[r:RELATES_TO {group_id: $g}]->() WHERE r.fact IS NULL OR r.fact = ''
+REMOVE r.fact_embedding
+""",
+)
+
+_FLIP = """
+MATCH (p:EmbeddingProfile {group_id: $g})
+SET p.provider = p.target_provider, p.model = p.target_model,
+    p.dimension = p.target_dimension, p.status = 'active'
+REMOVE p.migration_id, p.phase, p.owner_id, p.lease_until, p.migration_started_at,
+       p.target_provider, p.target_model, p.target_dimension,
+       p.prior_provider, p.prior_model, p.prior_dimension, p.last_error, p.last_error_at
+"""
+
+
+class EmbedderFailed(Exception):
+    """E3 (the embedder raised) and E4 (a vector had the wrong length)."""
+
+
+class _Run:
+    """One migration run: identity, fence parameters and the embedder."""
+
+    def __init__(
+        self,
+        driver: GraphDriver,
+        embedder: EmbedderClient,
+        group_id: str,
+        target: EmbedderIdentity,
+        owner_id: str,
+        migration_id: str,
+        lease_seconds: float,
+    ):
+        self.driver = driver
+        self.embedder = embedder
+        self.group_id = group_id
+        self.target = target
+        self.owner_id = owner_id
+        self.migration_id = migration_id
+        self.lease_ms = int(lease_seconds * 1000)
+
+    async def fenced(
+        self, *statements: tuple[str, dict[str, Any]], renew: bool = True
+    ) -> list[dict[str, Any]]:
+        """Run `statements` in one transaction that first proves this run still owns the group."""
+        params = {
+            "g": self.group_id,
+            "me": self.owner_id,
+            "mid": self.migration_id,
+            "ms": self.lease_ms,
+        }
+        async with self.driver.transaction() as tx:
+            fence = await tx.run(_FENCE_AND_RENEW if renew else _FENCE, **params)
+            if await fence.single() is None:
+                raise Superseded(
+                    f"migration {self.migration_id} of group {self.group_id} "
+                    f"was superseded (E16)"
+                )
+            rows: list[dict[str, Any]] = []
+            for cypher, extra in statements:
+                result = await tx.run(cypher, **{**params, **extra})
+                rows = await result.data()
+            return rows
+
+    async def read(self, cypher: str, **params: Any) -> list[dict[str, Any]]:
+        records, _, _ = await self.driver.execute_query(
+            cypher, params={"g": self.group_id, "mid": self.migration_id, **params}
+        )
+        return [dict(r) for r in records]
+
+    async def fail(self, message: str, cause: BaseException | None = None):
+        await self.fenced((_RECORD_ERROR, {"error": message}), renew=False)
+        raise EmbedderFailed(message) from cause
+
+
+async def _reembed_kind(
+    run: _Run,
+    kind: str,
+    batch_size: int,
+    before_batch: Callable[[int], Awaitable[None]] | None,
+    batch_index: int,
+) -> int:
+    while True:
+        rows = await run.read(_UNSHADOWED[kind], n=batch_size)
+        if not rows:
+            return batch_index
+        if before_batch:
+            await before_batch(batch_index)
+        batch_index += 1
+        texts = [row["text"] for row in rows]
+        try:
+            vectors = await run.embedder.create_batch(texts)
+        except Exception as exc:
+            await run.fail(f"embedder failed: {exc}", exc)
+        for vector in vectors:
+            if len(vector) != run.target.dimension:
+                await run.fail(
+                    f"embedder returned a vector of length {len(vector)}, "
+                    f"expected {run.target.dimension}"
+                )
+        await run.fenced(
+            (
+                _WRITE_SHADOWS,
+                {
+                    "kind": kind,
+                    "model": run.target.model,
+                    "dimension": run.target.dimension,
+                    "rows": [
+                        {"uuid": row["uuid"], "vec": vector}
+                        for row, vector in zip(rows, vectors, strict=True)
+                    ],
+                },
+            )
+        )
+
+
+async def _reembed(
+    run: _Run,
+    batch_size: int,
+    before_batch: Callable[[int], Awaitable[None]] | None,
+) -> None:
+    """Steps 4 and 5: shadow every item, then repeat until both anti-joins are empty (S4c)."""
+    index = 0
+    while True:
+        for kind in ("node", "edge"):
+            index = await _reembed_kind(run, kind, batch_size, before_batch, index)
+        orphans = await run.fenced((_DELETE_ORPHANS, {}))
+        unshadowed = [
+            await run.read(_UNSHADOWED[kind], n=1) for kind in ("node", "edge")
+        ]
+        if orphans[0]["deleted"] == 0 and not any(unshadowed):
+            return
+
+
+async def _swap(run: _Run, swap_batch_size: int) -> None:
+    while True:
+        rows = await run.fenced((_SWAP_BATCH, {"n": swap_batch_size}))
+        if rows[0]["swapped"] == 0:
+            break
+    await run.fenced(
+        *((cypher, {}) for cypher in _CLEAR_EMPTY_TEXT_VECTORS), (_FLIP, {})
+    )
+
+
+async def migrate(
+    driver: GraphDriver,
+    embedder: EmbedderClient,
+    group_id: str,
+    target: EmbedderIdentity,
+    *,
+    owner_id: str,
+    batch_size: int = 64,
+    swap_batch_size: int = 500,
+    poll_interval: float = 5.0,
+    drain_timeout: float = 1200.0,  # @TODO 5c: enforce (E12)
+    lease_seconds: float = 120.0,
+    cache_window_seconds: float = 35.0,  # @TODO 5b: the N1 wait before the first swap batch
+    sleep: Callable[
+        [float], Awaitable[None]
+    ] = asyncio.sleep,  # @TODO 5b: used by the N1 wait
+    before_batch: Callable[[int], Awaitable[None]] | None = None,
+) -> GroupStatus:
+    """Re-embed the group's vectors with `embedder` and flip its profile to `target` (D10).
+
+    `before_batch(index)` is awaited before each re-embed batch; the index is 0-based and
+    continuous across entities, then edges.
+    """
+    # @TODO 5b: guard.invalidate(group_id) after the flip; 5c: resume, takeover, retarget.
+    migration_id = await acquire_migration(
+        driver,
+        group_id,
+        target,
+        owner_id=owner_id,
+        poll_interval=poll_interval,
+        lease_seconds=lease_seconds,
+    )
+    run = _Run(
+        driver, embedder, group_id, target, owner_id, migration_id, lease_seconds
+    )
+    await _reembed(run, batch_size, before_batch)
+    await run.fenced((_SET_SWAP_PHASE, {}))
+    await _swap(run, swap_batch_size)
+    return await get_group_status(driver, group_id, target)
