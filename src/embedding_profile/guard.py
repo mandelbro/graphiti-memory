@@ -79,6 +79,10 @@ def _require_context() -> _Context:
     return _context
 
 
+def configured_identity() -> EmbedderIdentity:
+    return _require_context().configured
+
+
 def _fresh(ctx: _Context, stamped: float) -> bool:
     return ctx.clock() - stamped < ctx.ttl
 
@@ -163,9 +167,7 @@ def _describe(status: GroupStatus) -> str:
         return (
             f"group {group}{stored} is being migrated to {destination}{owner}.{configured_sentence}"
             f" Wait for it to finish; `graphiti-memory-embeddings status --group {group}` shows "
-            "progress. If the owner died, the group shows as stalled: rerun "
-            f"`graphiti-memory-embeddings migrate --group {group} --yes` to resume, or "
-            f"`graphiti-memory-embeddings abort --group {group} --yes`."
+            "progress."
         )
     details = ""
     if progress:

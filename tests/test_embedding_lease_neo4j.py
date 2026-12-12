@@ -19,6 +19,13 @@ from src.embedding_profile.leases import (
 )
 from src.embedding_profile.profile import EmbedderIdentity, get_group_status
 from tests.embedding_fakes import CONFIGURED, OLD
+from tests.lease_helpers import (
+    count,
+    lease_count,
+    profile_count,
+    seed_profile,
+    seed_vector,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -27,48 +34,6 @@ TARGET = EmbedderIdentity("ollama", "other-embedder", 512)
 # can only cause a false failure under heavy load (a blocked task looking unblocked is
 # impossible; an unblocked one looking blocked is not), never a false pass.
 SETTLE = 0.5
-
-
-async def count(driver, cypher, **params):
-    records, _, _ = await driver.execute_query(cypher, params=params)
-    return records[0]["c"]
-
-
-async def lease_count(driver, group):
-    return await count(
-        driver,
-        "MATCH (l:EmbeddingWriterLease {group_id: $g}) RETURN count(l) AS c",
-        g=group,
-    )
-
-
-async def profile_count(driver, group):
-    return await count(
-        driver,
-        "MATCH (p:EmbeddingProfile {group_id: $g}) RETURN count(p) AS c",
-        g=group,
-    )
-
-
-async def seed_profile(driver, group, identity, *, writer_seq=0):
-    await driver.execute_query(
-        "CREATE (:EmbeddingProfile {group_id: $g, provider: $p, model: $m, dimension: $d, "
-        "status: 'active', writer_seq: $seq})",
-        params={
-            "g": group,
-            "p": identity.provider,
-            "m": identity.model,
-            "d": identity.dimension,
-            "seq": writer_seq,
-        },
-    )
-
-
-async def seed_vector(driver, group, uuid="seed"):
-    await driver.execute_query(
-        "CREATE (:Entity {uuid: $u, group_id: $g, name: 'x', name_embedding: [0.1, 0.2]})",
-        params={"u": uuid, "g": group},
-    )
 
 
 # --- the two implementations test 15 runs the same interleaving against -------------------

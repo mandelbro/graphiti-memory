@@ -100,20 +100,31 @@ async def test_every_notice_names_the_configured_embedder_and_says_keyword_only_
 
 
 # Until Batch 5 fills in GroupStatus.migration, production reaches the guard with None.
-@pytest.mark.parametrize("state", ["migrating", "stalled"])
-async def test_migrating_and_stalled_without_progress_details_still_give_a_usable_notice(
-    store, state
-):
-    store(make_status(f"g-{state}", state, OLD, None))
+async def test_stalled_without_progress_details_still_offers_resume_and_abort(store):
+    store(make_status("g-stalled", "stalled", OLD, None))
 
-    decision = await guard.check_groups([f"g-{state}"])
+    decision = await guard.check_groups(["g-stalled"])
 
     assert (decision.allow_write, decision.vector_search) == (False, False)
     assert decision.notice is not None
     assert decision.notice.startswith("Tell the user:")
-    assert f"g-{state}" in decision.notice
-    assert f"migrate --group g-{state}" in decision.notice
+    assert "g-stalled" in decision.notice
+    assert "migrate --group g-stalled" in decision.notice
     assert "abort" in decision.notice
+
+
+# Revision 8 / test 19a: a live migration offers neither resume nor abort (D4 gives both E2).
+async def test_a_live_migrating_notice_says_wait_and_offers_no_resume_or_abort(store):
+    store(make_status("g-live", "migrating", OLD, None))
+
+    decision = await guard.check_groups(["g-live"])
+
+    notice = decision.notice
+    assert notice is not None and notice.startswith("Tell the user:")
+    assert "g-live" in notice
+    assert "status --group g-live" in notice
+    assert "abort" not in notice and "to resume" not in notice
+    assert "migrate --group" not in notice
 
 
 # Test 11, expansion rule of D8
