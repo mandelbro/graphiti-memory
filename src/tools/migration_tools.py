@@ -89,6 +89,11 @@ def _record_refusal(group_id: str, code: str, exc: Exception) -> None:
     }
 
 
+def _read_failure(group_id: str, exc: Exception) -> ErrorResponse:
+    logger.error("could not read the embedder state of group %s: %s", group_id, exc)
+    return ErrorResponse(error=f"Could not read the state of group {group_id}: {exc}")
+
+
 async def _enqueue(group_id: str, client: Any, target: Any) -> None:
     async def run() -> None:
         try:
@@ -142,10 +147,7 @@ async def migrate_embeddings(
     except (MigrationBusy, SwapInProgress, CommunityNodesPresent) as refused:
         return ErrorResponse(error=str(refused))
     except Exception as exc:
-        logger.error("could not read the embedder state of group %s: %s", group_id, exc)
-        return ErrorResponse(
-            error=f"Could not read the state of group {group_id}: {exc}"
-        )
+        return _read_failure(group_id, exc)
 
     if not ctx.session.check_client_capability(
         ClientCapabilities(elicitation=ElicitationCapability())
@@ -163,12 +165,15 @@ async def migrate_embeddings(
         found = await plan(
             client.driver, client.embedder, group_id, target, estimate=False
         )
+    except Exception as exc:
+        return _read_failure(group_id, exc)
+    try:
         answer = await ctx.elicit(
             message=_dialog(found, status.state, resumes), schema=ConfirmMigration
         )
     except Exception as exc:
         return ErrorResponse(
-            error=f"Migration not started: the plan or confirmation was unusable ({exc})."
+            error=f"Migration not started: the confirmation was unusable ({exc})."
         )
     if answer.action != "accept" or not answer.data.proceed:
         return SuccessResponse(message="Migration not started: it was not confirmed.")

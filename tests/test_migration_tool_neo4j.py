@@ -165,7 +165,8 @@ async def test_a_broken_accept_is_an_error_and_enqueues_nothing(
     result = await migrate_embeddings(mismatch, confirm=True, ctx=ctx)
 
     assert isinstance(result, ErrorResponse)
-    assert "not started" in result.error.lower()
+    assert "the confirmation was unusable" in result.error
+    assert "read" not in result.error.lower()
     assert queued(mismatch) == 0
     assert migrate_calls == []
 
@@ -422,19 +423,24 @@ async def test_a_new_accepted_run_clears_the_groups_earlier_refusal_when_it_is_e
     assert mismatch not in migration_tools.tool_runs  # a successful run leaves none
 
 
-async def test_a_plan_that_fails_after_the_state_check_is_an_error_not_a_raise(
-    mismatch, migrate_calls, monkeypatch
+@pytest.mark.parametrize("confirm", [False, True])
+async def test_a_plan_that_fails_to_read_gives_one_error_whether_or_not_it_confirms(
+    mismatch, migrate_calls, monkeypatch, caplog, confirm
 ):
     monkeypatch.setattr(
         migration_tools, "plan", AsyncMock(side_effect=RuntimeError("neo4j went away"))
     )
 
-    result = await migrate_embeddings(
-        mismatch, confirm=True, ctx=make_ctx(answer=accepted(True))
-    )
+    with caplog.at_level(logging.ERROR):
+        result = await migrate_embeddings(
+            mismatch, confirm=confirm, ctx=make_ctx(answer=accepted(True))
+        )
 
     assert isinstance(result, ErrorResponse)
-    assert "neo4j went away" in result.error
+    assert result.error == (
+        f"Could not read the state of group {mismatch}: neo4j went away"
+    )
+    assert "could not read the embedder state" in caplog.text
     assert queued(mismatch) == 0
     assert migrate_calls == []
 
