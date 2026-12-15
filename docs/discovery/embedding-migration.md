@@ -90,7 +90,16 @@ class GroupStatus:
 async def ensure_schema(driver) -> None: ...
 async def get_group_status(driver, group_id, configured, *, probe: bool = False) -> GroupStatus: ...
 async def list_group_statuses(driver, configured, *, probe: bool = False) -> list[GroupStatus]: ...
-async def stamp(driver, embedder, group_id, identity, *, from_config: bool, force: bool = False) -> GroupStatus: ...
+@dataclass(frozen=True)
+class StampResult:                         # Revision 15
+    status: GroupStatus                    # after the write; unchanged on a dry run
+    sizes: list[int]
+    samples: int; min_cosine: float | None; median_cosine: float | None
+    sample_check: Literal["passed", "skipped_no_vectors", "skipped_explicit_identity", "forced"]
+    written: bool
+
+async def stamp(driver, embedder, group_id, identity, *, from_config: bool, force: bool = False,
+                dry_run: bool = False) -> StampResult: ...   # Revision 15
 async def delete_group_records(driver, group_id) -> None: ...   # profile, shadows, leases
 
 # src/embedding_profile/guard.py
@@ -542,3 +551,7 @@ Lands last, after the guard exists, because it changes what an unconfigured inst
 **Revision 14 (2026-12-12, lead decision at the Batch 5d red gate):**
 - `abort` takes the configured identity, because the `GroupStatus` it returns is derived against it: `abort(driver, group_id, configured)`. It takes no `owner_id`. D4 already says a live migration is never aborted, not even by its owner: stop the owner, then abort once the group reads `stalled`. Under Revision 13 a failed run releases its lease, so its group is abortable at once.
 - `abort` lives in `src/embedding_profile/abort.py`. It locks the profile before reading it, refuses with E7 (`NothingToAbort`), E2 or E13 without changing anything, and calls `guard.invalidate(group_id)` only after a successful commit. E15 raises `CommunityNodesPresent` when the group holds one or more Community nodes, counted before acquire. E9 returns the group's status without writing.
+
+**Revision 15 (2026-12-12, lead decision before the Batch 6 red):**
+- `stamp` returns a `StampResult`, because a `GroupStatus` can't carry the sizes and sample statistics D5 says the output reports, and it takes `dry_run` for F5. Refusals are exceptions: `SizeContradiction` (E5), `SamplesMismatch` (E5b), `IdentityConflict` (E8) and `SizeQueryTimeout` (E10). E2 reuses `MigrationBusy`.
+- "No samples to verify" (E5b) applies only to a group that holds vectors. A `new` group has none, so there is nothing to contradict: D4 lets it be stamped, the size and sample checks are skipped, and `sample_check` reads `skipped_no_vectors`. A group whose vectors all sit on items with empty text still gets E5b, as test 34 says.
