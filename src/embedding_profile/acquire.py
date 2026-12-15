@@ -12,10 +12,10 @@ from graphiti_core.driver.driver import GraphDriver
 
 from src.embedding_profile.leases import (
     DrainTimeout,
-    MigrationBusy,
     Superseded,
-    SwapInProgress,
+    busy_refusal,
     millis,
+    swap_in_progress,
 )
 from src.embedding_profile.profile import EmbedderIdentity
 
@@ -86,15 +86,6 @@ MATCH (l:EmbeddingWriterLease {group_id: $g}) WHERE l.until <= datetime() DELETE
 """
 
 
-def _busy(group_id: str, row) -> MigrationBusy:
-    age = row["lease_age"]
-    lease_age = "unknown" if age is None else f"{age:.0f} s"
-    return MigrationBusy(
-        f"group {group_id} is already being migrated by {row['owner']} "
-        f"(phase {row['phase']}, lease age {lease_age})"
-    )
-
-
 async def _fenced_write(
     driver: GraphDriver,
     cypher: str,
@@ -135,7 +126,7 @@ async def acquire_migration(
             await after_lock()
         if row["status"] == "migrating":
             if not (row["lease_expired"] or takeover):
-                raise _busy(group_id, row)
+                raise busy_refusal(group_id, row)
             same_target = row["target_model"] is not None and EmbedderIdentity(
                 row["target_provider"], row["target_model"], row["target_dimension"]
             ).same_space(target)
@@ -145,11 +136,7 @@ async def acquire_migration(
                     _RESUME, g=group_id, owner_id=owner_id, ms=lease_ms
                 )
             elif row["phase"] == "swap":
-                raise SwapInProgress(
-                    f"group {group_id} is swapping vectors toward "
-                    f"{row['target_model']} ({row['target_dimension']}); "
-                    f"rerun migrate with that target"
-                )
+                raise swap_in_progress(group_id, row)
             else:
                 migration_id = uuid.uuid4().hex
                 started = await tx.run(

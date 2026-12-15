@@ -40,6 +40,32 @@ class DrainTimeout(Exception):
     """E12: writer leases did not drain in time; the profile stays migrating."""
 
 
+class NothingToAbort(Exception):
+    """E7: the group has no migration to abort."""
+
+
+def busy_refusal(group_id: str, row) -> "MigrationBusy":
+    """E2 for a live migration; `row` carries owner, phase and lease_age (seconds or None)."""
+    age = row["lease_age"]
+    lease_age = "unknown" if age is None else f"{age:.0f} s"
+    return MigrationBusy(
+        f"group {group_id} is already being migrated by {row['owner']} "
+        f"(phase {row['phase']}, lease age {lease_age})"
+    )
+
+
+def swap_in_progress(group_id: str, row) -> SwapInProgress:
+    """E13; `row` carries target_model and target_dimension."""
+    return SwapInProgress(
+        f"group {group_id} is swapping vectors toward {row['target_model']} "
+        f"({row['target_dimension']}); rerun migrate with that target"
+    )
+
+
+class CommunityNodesPresent(Exception):
+    """E15: Community nodes carry embeddings the engine does not migrate."""
+
+
 class MigrationBusy(Exception):
     def __init__(self, notice: str):
         super().__init__(notice)

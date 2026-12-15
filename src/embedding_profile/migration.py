@@ -15,7 +15,7 @@ from graphiti_core.embedder.client import EmbedderClient
 
 from src.embedding_profile import guard
 from src.embedding_profile.acquire import acquire_migration
-from src.embedding_profile.leases import Superseded
+from src.embedding_profile.leases import CommunityNodesPresent, Superseded
 from src.embedding_profile.profile import (
     EmbedderIdentity,
     GroupStatus,
@@ -133,6 +133,14 @@ REMOVE p.migration_id, p.phase, p.owner_id, p.lease_until, p.lease_renewed_at,
        p.target_provider, p.target_model, p.target_dimension,
        p.prior_provider, p.prior_model, p.prior_dimension, p.last_error, p.last_error_at
 """
+
+
+async def _count_communities(driver: GraphDriver, group_id: str) -> int:
+    records, _, _ = await driver.execute_query(
+        "MATCH (c:Community {group_id: $g}) RETURN count(c) AS n",
+        params={"g": group_id},
+    )
+    return records[0]["n"]
 
 
 class EmbedderFailed(Exception):
@@ -314,6 +322,15 @@ async def migrate(
     `before_batch(index)` is awaited before each re-embed batch; the index is 0-based and
     continuous across entities, then edges.
     """
+    status = await get_group_status(driver, group_id, target)
+    if status.state in ("match", "new"):
+        return status  # E9: nothing to migrate, and nothing is written
+    communities = await _count_communities(driver, group_id)
+    if communities:
+        raise CommunityNodesPresent(
+            f"group {group_id} has {communities} Community node(s), whose embeddings "
+            f"migrate does not rewrite (E15)"
+        )
     migration_id = await acquire_migration(
         driver,
         group_id,
