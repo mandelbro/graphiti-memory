@@ -3,7 +3,7 @@
 import asyncio
 import inspect
 
-from src.embedding_profile.leases import acquire_migration
+from src.embedding_profile.acquire import acquire_migration
 from src.embedding_profile.migration import migrate
 
 KEYWORD_ONLY = inspect.Parameter.KEYWORD_ONLY
@@ -31,9 +31,17 @@ def test_migrate_defaults_match_the_spec():
 def test_migrate_injectables_are_keyword_only_and_default_to_none_or_real_sleep():
     params = inspect.signature(migrate).parameters
 
-    for name in ("sleep", "before_batch", "cache_window_seconds", "swap_batch_size"):
+    for name in (
+        "sleep",
+        "before_batch",
+        "before_swap_batch",
+        "before_flip",
+        "cache_window_seconds",
+        "swap_batch_size",
+    ):
         assert params[name].kind is KEYWORD_ONLY, name
-    assert params["before_batch"].default is None
+    for hook in ("before_batch", "before_swap_batch", "before_flip"):
+        assert params[hook].default is None, hook
     assert params["sleep"].default is asyncio.sleep
 
 

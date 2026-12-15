@@ -1,6 +1,7 @@
 """Seeding and reading helpers for the migration engine tests (Neo4j, throwaway DB only)."""
 
-from tests.embedding_fakes import FakeEmbedder
+from src.embedding_profile.migration import migrate
+from tests.embedding_fakes import CONFIGURED, FakeEmbedder
 
 ENTITY_NAMES = ("alpha", "beta", "gamma")
 FACT_TEXTS = ("alpha knows beta", "beta likes gamma")
@@ -75,3 +76,13 @@ async def profile_row(driver, group: str) -> dict:
         params={"g": group},
     )
     return dict(records[0]["p"])
+
+
+async def run_migrate(driver, embedder, group, **kwargs):
+    """`migrate` to CONFIGURED with test-speed polling and no 35 s cache wait (N1) unless asked."""
+    kwargs.setdefault("poll_interval", 0.05)
+    kwargs.setdefault("cache_window_seconds", 0.0)
+    owner_id = kwargs.pop("owner_id", "m1")
+    return await migrate(
+        driver, embedder, group, CONFIGURED, owner_id=owner_id, **kwargs
+    )

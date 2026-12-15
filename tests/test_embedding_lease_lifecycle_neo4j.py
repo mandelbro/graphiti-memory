@@ -10,9 +10,9 @@ import logging
 import pytest
 
 from src.embedding_profile import guard, leases
+from src.embedding_profile.acquire import acquire_migration
 from src.embedding_profile.leases import (
     MigrationBusy,
-    acquire_migration,
     writer_lease,
 )
 from src.embedding_profile.profile import EmbedderIdentity, get_group_status

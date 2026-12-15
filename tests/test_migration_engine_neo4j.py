@@ -9,43 +9,20 @@ import re
 import pytest
 
 from src.embedding_profile.leases import Superseded, writer_lease
-from src.embedding_profile.migration import EmbedderFailed, migrate
+from src.embedding_profile.migration import EmbedderFailed
 from src.embedding_profile.profile import get_group_status
-from tests.embedding_fakes import CONFIGURED, OLD, FakeEmbedder
-from tests.lease_helpers import seed_profile
+from tests.embedding_fakes import CONFIGURED, OLD
 from tests.migration_helpers import (
     expected_vectors,
     profile_row,
     read_vectors,
-    seed_graph,
+    run_migrate,
     shadow_count,
 )
 
 pytestmark = pytest.mark.integration
 
 SETTLE = 0.3
-
-
-@pytest.fixture
-def fake_a():
-    return FakeEmbedder(OLD.model, OLD.dimension)
-
-
-@pytest.fixture
-def fake_b():
-    return FakeEmbedder(CONFIGURED.model, CONFIGURED.dimension)
-
-
-@pytest.fixture
-async def seeded(neo4j_driver, group_id, fake_a):
-    """An active group holding 3 entities and 2 facts, all embedded by A."""
-    await seed_profile(neo4j_driver, group_id, OLD)
-    return await seed_graph(neo4j_driver, group_id, fake_a)
-
-
-async def run_migrate(driver, embedder, group, **kwargs):
-    kwargs.setdefault("poll_interval", 0.05)
-    return await migrate(driver, embedder, group, CONFIGURED, owner_id="m1", **kwargs)
 
 
 # --- test 21 ------------------------------------------------------------------------------

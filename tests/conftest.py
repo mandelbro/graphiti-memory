@@ -163,3 +163,30 @@ async def other_group(neo4j_driver, group_id):
     yield group
     await clear_data(neo4j_driver, group_ids=[group])
     await delete_group_records(neo4j_driver, group)
+
+
+@pytest.fixture
+def fake_a():
+    """The embedder that wrote the seeded vectors (the old model)."""
+    from tests.embedding_fakes import OLD, FakeEmbedder
+
+    return FakeEmbedder(OLD.model, OLD.dimension)
+
+
+@pytest.fixture
+def fake_b():
+    """The migration target embedder (the configured model)."""
+    from tests.embedding_fakes import CONFIGURED, FakeEmbedder
+
+    return FakeEmbedder(CONFIGURED.model, CONFIGURED.dimension)
+
+
+@pytest.fixture
+async def seeded(neo4j_driver, group_id, fake_a):
+    """An active group holding 3 entities and 2 facts, all embedded by A."""
+    from tests.embedding_fakes import OLD
+    from tests.lease_helpers import seed_profile
+    from tests.migration_helpers import seed_graph
+
+    await seed_profile(neo4j_driver, group_id, OLD)
+    return await seed_graph(neo4j_driver, group_id, fake_a)

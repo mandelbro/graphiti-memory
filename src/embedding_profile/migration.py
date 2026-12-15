@@ -12,7 +12,9 @@ from typing import Any
 from graphiti_core.driver.driver import GraphDriver
 from graphiti_core.embedder.client import EmbedderClient
 
-from src.embedding_profile.leases import Superseded, acquire_migration
+from src.embedding_profile import guard
+from src.embedding_profile.acquire import acquire_migration
+from src.embedding_profile.leases import Superseded
 from src.embedding_profile.profile import (
     EmbedderIdentity,
     GroupStatus,
@@ -56,6 +58,16 @@ WITH s, row
 CALL db.create.setNodeVectorProperty(s, 'vec', row.vec)
 RETURN count(s) AS written
 """
+
+# An unknown start counts as "just started": the whole window is waited, the safe direction (N1).
+_ELAPSED = """
+MATCH (p:EmbeddingProfile {group_id: $g})
+RETURN coalesce(
+  duration.inSeconds(p.migration_started_at, datetime()).milliseconds / 1000.0, 0.0
+) AS elapsed
+"""
+
+_READ_PHASE = "MATCH (p:EmbeddingProfile {group_id: $g}) RETURN p.phase AS phase"
 
 _DELETE_ORPHANS = """
 MATCH (s:EmbeddingShadow {group_id: $g, migration_id: $mid})
@@ -198,6 +210,10 @@ async def _reembed_kind(
             vectors = await run.embedder.create_batch(texts)
         except Exception as exc:
             await run.fail(f"embedder failed: {exc}", exc)
+        if len(vectors) != len(texts):
+            await run.fail(
+                f"embedder returned {len(vectors)} vectors for {len(texts)} texts"
+            )
         for vector in vectors:
             if len(vector) != run.target.dimension:
                 await run.fail(
@@ -238,11 +254,28 @@ async def _reembed(
             return
 
 
-async def _swap(run: _Run, swap_batch_size: int) -> None:
+async def _swap(
+    run: _Run,
+    swap_batch_size: int,
+    cache_window_seconds: float,
+    sleep: Callable[[float], Awaitable[None]],
+    before_swap_batch: Callable[[int], Awaitable[None]] | None,
+    before_flip: Callable[[], Awaitable[None]] | None,
+) -> None:
+    # N1: every server's guard cache must have seen `migrating` before the first vector changes.
+    elapsed = (await run.read(_ELAPSED))[0]["elapsed"]
+    if elapsed < cache_window_seconds:
+        await sleep(cache_window_seconds - elapsed)
+    index = 0
     while True:
+        if before_swap_batch:
+            await before_swap_batch(index)
+        index += 1
         rows = await run.fenced((_SWAP_BATCH, {"n": swap_batch_size}))
         if rows[0]["swapped"] == 0:
             break
+    if before_flip:
+        await before_flip()
     await run.fenced(
         *((cypher, {}) for cypher in _CLEAR_EMPTY_TEXT_VECTORS), (_FLIP, {})
     )
@@ -260,18 +293,18 @@ async def migrate(
     poll_interval: float = 5.0,
     drain_timeout: float = 1200.0,  # @TODO 5c: enforce (E12)
     lease_seconds: float = 120.0,
-    cache_window_seconds: float = 35.0,  # @TODO 5b: the N1 wait before the first swap batch
-    sleep: Callable[
-        [float], Awaitable[None]
-    ] = asyncio.sleep,  # @TODO 5b: used by the N1 wait
+    cache_window_seconds: float = 35.0,
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     before_batch: Callable[[int], Awaitable[None]] | None = None,
+    before_swap_batch: Callable[[int], Awaitable[None]] | None = None,
+    before_flip: Callable[[], Awaitable[None]] | None = None,
 ) -> GroupStatus:
     """Re-embed the group's vectors with `embedder` and flip its profile to `target` (D10).
 
     `before_batch(index)` is awaited before each re-embed batch; the index is 0-based and
     continuous across entities, then edges.
     """
-    # @TODO 5b: guard.invalidate(group_id) after the flip; 5c: resume, takeover, retarget.
+    # @TODO 5c: takeover and retarget in acquire.
     migration_id = await acquire_migration(
         driver,
         group_id,
@@ -283,7 +316,16 @@ async def migrate(
     run = _Run(
         driver, embedder, group_id, target, owner_id, migration_id, lease_seconds
     )
-    await _reembed(run, batch_size, before_batch)
-    await run.fenced((_SET_SWAP_PHASE, {}))
-    await _swap(run, swap_batch_size)
+    if (await run.read(_READ_PHASE))[0]["phase"] == "reembed":
+        await _reembed(run, batch_size, before_batch)
+        await run.fenced((_SET_SWAP_PHASE, {}))
+    await _swap(
+        run,
+        swap_batch_size,
+        cache_window_seconds,
+        sleep,
+        before_swap_batch,
+        before_flip,
+    )
+    guard.invalidate(group_id)
     return await get_group_status(driver, group_id, target)

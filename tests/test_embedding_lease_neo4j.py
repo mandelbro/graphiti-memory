@@ -10,9 +10,9 @@ from dataclasses import dataclass
 
 import pytest
 
+from src.embedding_profile.acquire import acquire_migration
 from src.embedding_profile.leases import (
     WriteRefused,
-    acquire_migration,
     create_lease,
     delete_lease,
     writer_lease,

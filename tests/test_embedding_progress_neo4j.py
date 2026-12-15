@@ -24,11 +24,6 @@ from tests.migration_helpers import seed_graph
 pytestmark = pytest.mark.integration
 
 
-@pytest.fixture
-def fake_a():
-    return FakeEmbedder(OLD.model, OLD.dimension)
-
-
 def age_of(progress) -> float:
     assert progress is not None
     assert progress.lease_age_seconds is not None
@@ -251,6 +246,7 @@ async def test_progress_shows_a_real_runs_failure_and_partial_shadows(
             owner_id="run-1",
             batch_size=1,
             poll_interval=0.05,
+            cache_window_seconds=0.0,
         )
 
     progress = (await status_of(neo4j_driver, group_id)).migration
@@ -279,6 +275,7 @@ async def test_lease_age_stays_small_while_the_migration_drains_a_live_writer(
             CONFIGURED,
             owner_id="run-1",
             poll_interval=0.05,
+            cache_window_seconds=0.0,
         )
     )
     try:
@@ -318,6 +315,7 @@ async def test_lease_age_restarts_with_every_fenced_batch(
         owner_id="run-1",
         batch_size=1,
         poll_interval=0.05,
+        cache_window_seconds=0.0,
         before_batch=before_batch,
     )
 
@@ -348,6 +346,7 @@ async def test_the_acquire_itself_stamps_the_lease_renewal(
         CONFIGURED,
         owner_id="run-1",
         poll_interval=0.05,
+        cache_window_seconds=0.0,
         before_batch=before_batch,
     )
 

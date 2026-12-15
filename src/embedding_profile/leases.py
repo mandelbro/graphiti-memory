@@ -76,42 +76,13 @@ SET l.until = datetime() + duration({milliseconds: $ms})
 RETURN count(l) AS renewed
 """
 
-_RENEW_MIGRATION_LEASE = """
-MATCH (p:EmbeddingProfile {group_id: $g}) WHERE p.owner_id = $owner_id
-SET p.lease_until = datetime() + duration({milliseconds: $ms}),
-    p.lease_renewed_at = datetime()
-"""
-
 _READ_PROFILE = """
 MATCH (p:EmbeddingProfile {group_id: $g})
 RETURN p.model AS model, p.dimension AS dimension, p.status AS status
 """
 
-_ACQUIRE = """
-MERGE (p:EmbeddingProfile {group_id: $g})
-SET p.writer_seq = coalesce(p.writer_seq, 0) + 1
-WITH p, p.status AS prior_status, p.owner_id AS prior_owner, p.provider AS prior_provider,
-     p.model AS prior_model, p.dimension AS prior_dimension
-SET p.status = 'migrating', p.migration_id = $migration_id,
-    p.target_provider = $target_provider, p.target_model = $target_model,
-    p.target_dimension = $target_dimension, p.phase = 'reembed', p.owner_id = $owner_id,
-    p.lease_until = datetime() + duration({milliseconds: $ms}), p.lease_renewed_at = datetime(),
-    p.migration_started_at = datetime(),
-    p.prior_provider = prior_provider, p.prior_model = prior_model,
-    p.prior_dimension = prior_dimension
-RETURN prior_status, prior_owner
-"""
 
-_LIVE_LEASES = """
-MATCH (l:EmbeddingWriterLease {group_id: $g}) WHERE l.until > datetime()
-RETURN count(l) AS live
-"""
-_DELETE_EXPIRED = """
-MATCH (l:EmbeddingWriterLease {group_id: $g}) WHERE l.until <= datetime() DELETE l
-"""
-
-
-def _millis(seconds: float) -> int:
+def millis(seconds: float) -> int:
     return int(seconds * 1000)
 
 
@@ -125,7 +96,7 @@ async def create_lease(
         lease_id=lease_id,
         owner_id=owner_id,
         kind=kind,
-        ms=_millis(lease_seconds),
+        ms=millis(lease_seconds),
     )
     await result.consume()
     return lease_id
@@ -296,9 +267,7 @@ async def writer_lease(
         yield LeaseHandle()
         return
     heartbeat = asyncio.create_task(
-        _heartbeat(
-            driver, lease_id, group_id, _millis(lease_seconds), heartbeat_seconds
-        )
+        _heartbeat(driver, lease_id, group_id, millis(lease_seconds), heartbeat_seconds)
     )
     handle = LeaseHandle(heartbeat)
     try:
@@ -317,50 +286,3 @@ async def writer_lease(
             )
         if kind != "clear":  # the profile is deliberately gone after a clear (F2)
             await _log_if_profile_changed(driver, group_id, kind, before)
-
-
-async def acquire_migration(
-    driver: GraphDriver,
-    group_id: str,
-    target: EmbedderIdentity,
-    *,
-    owner_id: str,
-    poll_interval: float = 5.0,
-    drain_timeout: float = 1200.0,
-    lease_seconds: float = 120.0,
-    on_drain_poll: Callable[[int], None] | None = None,
-) -> str:
-    # @TODO Batch 5: resume, takeover and retarget; drain_timeout (E12) arrives with its test.
-    migration_id = uuid.uuid4().hex
-    lease_ms = _millis(lease_seconds)
-    async with driver.transaction() as tx:
-        result = await tx.run(
-            _ACQUIRE,
-            g=group_id,
-            migration_id=migration_id,
-            target_provider=target.provider,
-            target_model=target.model,
-            target_dimension=target.dimension,
-            owner_id=owner_id,
-            ms=lease_ms,
-        )
-        row = await result.single()
-        assert row is not None
-        if row["prior_status"] == "migrating":
-            raise MigrationBusy(
-                f"group {group_id} is already being migrated by {row['prior_owner']}"
-            )
-    while True:
-        await driver.execute_query(_DELETE_EXPIRED, params={"g": group_id})
-        records, _, _ = await driver.execute_query(_LIVE_LEASES, params={"g": group_id})
-        live = records[0]["live"]
-        if on_drain_poll:
-            on_drain_poll(live)
-        if live == 0:
-            return migration_id
-        # The migration's own lease is renewed while it waits (D10.1), on Neo4j's clock.
-        await driver.execute_query(
-            _RENEW_MIGRATION_LEASE,
-            params={"g": group_id, "owner_id": owner_id, "ms": lease_ms},
-        )
-        await asyncio.sleep(poll_interval)

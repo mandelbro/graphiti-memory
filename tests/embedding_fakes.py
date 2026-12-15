@@ -1,5 +1,6 @@
 """Shared fakes for the embedding guard and migration tests."""
 
+import asyncio
 import hashlib
 from datetime import UTC, datetime
 
@@ -90,6 +91,8 @@ class FakeEmbedder(EmbedderClient):
         self.calls: list[list[str]] = []
         self.fail_on_call: int | None = None  # 1-based call number that raises
         self.wrong_length: int | None = None  # every vector gets this length instead
+        self.short_by = 0  # drop this many vectors from every reply
+        self.delay = 0.0  # seconds each create_batch call takes
 
     def vector(self, text: str) -> list[float]:
         length = self.wrong_length or self.dimension
@@ -104,6 +107,9 @@ class FakeEmbedder(EmbedderClient):
 
     async def create_batch(self, input_data_list):  # type: ignore[override]
         self.calls.append(list(input_data_list))
+        if self.delay:
+            await asyncio.sleep(self.delay)
         if self.fail_on_call == len(self.calls):
             raise ConnectionError(f"{self.model} is unreachable")
-        return [self.vector(text) for text in input_data_list]
+        vectors = [self.vector(text) for text in input_data_list]
+        return vectors[: len(vectors) - self.short_by]
