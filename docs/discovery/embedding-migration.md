@@ -105,6 +105,8 @@ def invalidate(group_id: str | None = None) -> None: ...
 class WriteRefused(Exception): notice: str
 class MigrationBusy(Exception): notice: str
 class Superseded(Exception): ...
+class SwapInProgress(MigrationBusy): ...   # E13 (Revision 13)
+class DrainTimeout(Exception): ...         # E12 (Revision 13)
 
 @asynccontextmanager
 async def writer_lease(driver, group_id, configured, *, kind: Literal["add", "delete", "clear"]) -> AsyncIterator[None]: ...  # D9
@@ -530,3 +532,4 @@ Lands last, after the guard exists, because it changes what an unconfigured inst
 **Revision 13 (2026-12-12, lead decision at the Batch 5c green gate, Zod finding):**
 - `last_error` and `last_error_at` describe the run that currently owns the migration. Any acquire that takes ownership (resume of a stalled lease, takeover, or retarget) clears both in the same transaction, because the new run has not failed. The flip and abort remove them with the other migration fields. The failure itself is still logged when it happens (E3), so clearing the field loses no record. Tests pin the clear for resume, takeover and retarget.
 - A run that ends in failure releases its lease at once. When the engine records an embedder failure (E3), or acquire gives up on the drain (E12), the same fenced transaction sets `lease_until = datetime()`. The group then reads `stalled` immediately, so the operator can rerun `migrate` to resume without waiting out the 2-minute lease. Tests pin both cases.
+- Names and boundaries from Batch 5c: E13 raises `SwapInProgress` (a `MigrationBusy`), and E12 raises `DrainTimeout`. E12 records no `last_error`, because no embedder failed; it only releases the lease. `acquire_migration` gains a keyword-only `after_lock` test hook beside `migrate`'s. Lease release on failure covers E3 and E12 only. Any other failure during a run, such as a Neo4j error mid-swap, leaves the lease to lapse after 2 minutes, as a crashed process would.
