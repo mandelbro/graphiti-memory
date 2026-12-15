@@ -99,8 +99,9 @@ class StampResult:                         # Revision 15
     written: bool
     refusal: str | None                    # dry run only: the refusal a real run would raise (code and message)
 
-async def stamp(driver, embedder, group_id, identity, configured, *, from_config: bool,
-                force: bool = False, dry_run: bool = False,
+async def stamp(driver, embedder, group_id, identity, *, configured: EmbedderIdentity,
+                from_config: bool, force: bool = False, dry_run: bool = False,
+                size_timeout: float = 30.0,
                 before_write=None) -> StampResult: ...   # Revision 15; before_write is a test hook
 async def delete_group_records(driver, group_id) -> None: ...   # profile, shadows, leases
 
@@ -563,3 +564,5 @@ Lands last, after the guard exists, because it changes what an unconfigured inst
 - **"Existence" in the N1 re-read (test 35a):** whether the group holds vectors, the D3 existence query. The re-read compares `writer_seq`, the profile status (absent counts as a status) and vector existence, and any change gives E2 "group changed during stamp".
 - `stamp` also takes the configured identity, which the explicit-identity rulings compare against, and a keyword-only `before_write` test hook that runs between validation and the lock-first write (test 35a). Its size query runs in an explicit transaction with a timeout, never through `execute_query`: the driver retries transient errors there for up to 30 s, which would turn E10 into a silent wait.
 - On a dry run that would be refused, `sample_check` reads `failed` when sampling ran and refused (E5b), and `not_run` when an earlier refusal stopped it before sampling (E5, E8, E10).
+- **Refusal order.** `stamp` checks in this order and stops at the first refusal: E2 (the group is `migrating` or `stalled`), then E8 (a stored identity differs from the one being stamped, unless `--force`), then E10 (the size query timed out), then E5 (sizes), then E5b (samples). E8 comes before the size query because it needs only the profile read, it is the more fundamental mistake, and it spares an unbounded query whose answer cannot change the outcome. `--force` skips E8, E10, E5 and E5b but never E2. A dry run reports the first refusal in this order.
+- `configured` is keyword-only, and `size_timeout` (default 30 s, the E10 bound) is a keyword parameter so tests can shorten it.
