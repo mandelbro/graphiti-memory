@@ -95,7 +95,7 @@ class StampResult:                         # Revision 15
     status: GroupStatus                    # after the write; unchanged on a dry run
     sizes: list[int]
     samples: int; min_cosine: float | None; median_cosine: float | None
-    sample_check: Literal["passed", "skipped_no_vectors", "skipped_explicit_identity", "forced"]
+    sample_check: Literal["passed", "failed", "not_run", "skipped_no_vectors", "skipped_explicit_identity", "forced"]
     written: bool
     refusal: str | None                    # dry run only: the refusal a real run would raise (code and message)
 
@@ -562,3 +562,4 @@ Lands last, after the guard exists, because it changes what an unconfigured inst
 - **Explicit identity equal to the configured one:** it samples, exactly as `--from-config` does. An embedder is available, and skipping would make `--model/--dimension` a quiet bypass of S7. Only an explicit identity that differs from the configured one skips sampling, with `sample_check = skipped_explicit_identity`.
 - **"Existence" in the N1 re-read (test 35a):** whether the group holds vectors, the D3 existence query. The re-read compares `writer_seq`, the profile status (absent counts as a status) and vector existence, and any change gives E2 "group changed during stamp".
 - `stamp` also takes the configured identity, which the explicit-identity rulings compare against, and a keyword-only `before_write` test hook that runs between validation and the lock-first write (test 35a). Its size query runs in an explicit transaction with a timeout, never through `execute_query`: the driver retries transient errors there for up to 30 s, which would turn E10 into a silent wait.
+- On a dry run that would be refused, `sample_check` reads `failed` when sampling ran and refused (E5b), and `not_run` when an earlier refusal stopped it before sampling (E5, E8, E10).
