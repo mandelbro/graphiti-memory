@@ -30,7 +30,8 @@ from .tls import check_ca_bundle
 logger = logging.getLogger(__name__)
 
 PLACEHOLDER_API_KEY = "abc"  # the docker-compose default for OPENAI_API_KEY
-DEFAULT_EMBEDDER_MODEL = "nomic-embed-text"
+DEFAULT_EMBEDDER_MODEL = "qwen3-embedding:0.6b"
+DEFAULT_OLLAMA_EMBEDDING_DIM = 1024
 DEFAULT_OPENAI_EMBEDDER_MODEL = "text-embedding-3-small"
 GRAPHITI_DEFAULT_EMBEDDING_DIM = 1024
 
@@ -73,7 +74,7 @@ class GraphitiEmbedderConfig(BaseModel):
     # Ollama configuration
     ollama_base_url: str = "http://localhost:11434/v1"
     ollama_embedding_model: str = DEFAULT_EMBEDDER_MODEL
-    ollama_embedding_dim: int = 768
+    ollama_embedding_dim: int = DEFAULT_OLLAMA_EMBEDDING_DIM
 
     @property
     def use_ollama(self) -> bool:
@@ -112,7 +113,9 @@ class GraphitiEmbedderConfig(BaseModel):
             ),
             ollama_embedding_model=model,
             ollama_embedding_dim=config_loader.get_env_value(
-                "OLLAMA_EMBEDDING_DIM", settings.get("dimension", 768), int
+                "OLLAMA_EMBEDDING_DIM",
+                settings.get("dimension", DEFAULT_OLLAMA_EMBEDDING_DIM),
+                int,
             ),
         )
 

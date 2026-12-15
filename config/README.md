@@ -145,7 +145,9 @@ embedder:
   dimension: 1024                                # truncate vectors; unset keeps today's behavior
 ```
 
-- `dimension`: `openai` unset means `EMBEDDING_DIM`, else 1024; `azure_openai` unset means native length; `ollama` uses `OLLAMA_EMBEDDING_DIM` / `--ollama-embedding-dim`, then YAML, then 768. Never change the embedder on a group that already holds vectors.
+- `dimension`: `openai` unset means `EMBEDDING_DIM`, else 1024; `azure_openai` requires it (unset fails at startup, E17: set it in `azure_openai.local.yml` to the model's native length, 1536 for `text-embedding-3-small`, 3072 for `-3-large`); `ollama` uses `OLLAMA_EMBEDDING_DIM` / `--ollama-embedding-dim`, then YAML, then 1024.
+- The default Ollama embedder is `qwen3-embedding:0.6b` at 1024 (the shipped `providers/ollama.yml` and the code defaults agree). Its `embedder:` section takes no `model_parameters`: the embedder uses the OpenAI-compatible `/v1/embeddings` endpoint, which ignores them.
+- Never change the embedder on a group that already holds vectors without migrating it: groups embedded with another model (for example the previous default, `nomic-embed-text` at 768) need `graphiti-memory-embeddings migrate`; see the README's Embedding migration section. Configure the embedder here or with `OLLAMA_EMBEDDING_*`, not with the server's `--ollama-embedding-*` flags, which the CLI cannot see.
 - `ca_bundle`: a PEM file or CA directory; verification is never disabled; an error on an `ollama` role.
 - Credentials are validated at startup (real `OPENAI_API_KEY` for `openai`; endpoint, deployment and key or managed identity for `azure_openai`).
 - `config/` is baked into the Docker image: rebuild after editing `models.local.yml` or a provider `*.local.yml`.

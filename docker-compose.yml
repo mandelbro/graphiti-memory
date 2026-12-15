@@ -50,8 +50,8 @@ services:
       - EMBEDDER_PROVIDER=${EMBEDDER_PROVIDER:-}
       - OLLAMA_BASE_URL=http://host.docker.internal:11434/v1
       - OLLAMA_LLM_MODEL=${OLLAMA_LLM_MODEL:-gemma4:12b}
-      - OLLAMA_EMBEDDING_MODEL=nomic-embed-text
-      - OLLAMA_EMBEDDING_DIM=768
+      - OLLAMA_EMBEDDING_MODEL=qwen3-embedding:0.6b
+      - OLLAMA_EMBEDDING_DIM=1024
       - LLM_MAX_TOKENS=32768
       - OPENAI_API_KEY=${OPENAI_API_KEY:-abc}
       - PATH=/root/.local/bin:${PATH}

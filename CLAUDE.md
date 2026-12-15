@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-MCP server (`montesmakes.graphiti-memory` on PyPI) that exposes [graphiti-core](https://github.com/getzep/graphiti) temporal knowledge graphs as agent memory. Backed by Neo4j (5.26+); LLM + embeddings default to **Ollama** (`gemma4:12b`, `nomic-embed-text`), with OpenAI / Azure OpenAI as alternatives. Python 3.10+ (tooling targets 3.13), managed with `uv`.
+MCP server (`montesmakes.graphiti-memory` on PyPI) that exposes [graphiti-core](https://github.com/getzep/graphiti) temporal knowledge graphs as agent memory. Backed by Neo4j (5.26+); LLM + embeddings default to **Ollama** (`gemma4:12b`, `qwen3-embedding:0.6b` at 1024 dimensions; groups embedded with another model need `graphiti-memory-embeddings migrate`), with OpenAI / Azure OpenAI as alternatives. Python 3.10+ (tooling targets 3.13), managed with `uv`.
 
 ## Commands
 
@@ -32,6 +32,7 @@ uv run python src/graphiti_mcp_server.py --transport stdio --group-id my-project
 uv run python src/graphiti_mcp_server.py --transport sse --port 8021   # default transport is sse, port 8020
 just start <group_id>            # docker-compose.local.yml service graphiti-mcp-<group_id>
 just logs|stop|restart <group_id>
+just embeddings status|stamp|migrate|abort ...   # embedder migration CLI (graphiti-memory-embeddings)
 ```
 
 ## Architecture

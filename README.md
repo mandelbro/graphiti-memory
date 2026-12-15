@@ -110,7 +110,7 @@ The server now defaults to using Ollama for LLM operations and embeddings. To se
 3. **Pull required models**:
    ```bash
    ollama pull gemma4:12b         # LLM model
-   ollama pull nomic-embed-text   # Embedding model
+   ollama pull qwen3-embedding:0.6b   # Embedding model (1024 dimensions)
    ```
 
 The server will automatically connect to Ollama at `http://localhost:11434/v1` and use these models by default.
@@ -141,7 +141,7 @@ If you have Ollama running on your host machine:
 2. **Pull required models**:
    ```bash
    ollama pull gemma4:12b
-   ollama pull nomic-embed-text
+   ollama pull qwen3-embedding:0.6b
    ```
 
 3. **Start the services**:
@@ -178,7 +178,7 @@ Then start the services and pull the models inside the container:
 ```bash
 docker compose up -d
 docker compose exec ollama ollama pull gemma4:12b
-docker compose exec ollama ollama pull nomic-embed-text
+docker compose exec ollama ollama pull qwen3-embedding:0.6b
 ```
 
 Containerized Ollama on macOS cannot use the GPU, so expect it to be much slower than Option 1.
@@ -302,7 +302,7 @@ embedder:
 Each provider's settings stay in `config/providers/<provider>.yml` (`llm:` and `embedder:` sections), with `*.local.yml` overrides.
 
 - **`base_url`** (`openai` roles): set a gateway in the provider YAML. `OPENAI_BASE_URL` still wins when both are set (a conflict is logged), and the resolved URL is logged at startup (never the key).
-- **`dimension`** (embedder): truncates vectors to that size. For `openai`, unset means `EMBEDDING_DIM`, else 1024 (the previous behavior). For `azure_openai`, unset means native length. For `ollama`, `OLLAMA_EMBEDDING_DIM` and `--ollama-embedding-dim` still win over YAML (default 768). **Do not switch the embedder (provider, model or dimension) on a group that already has vectors**; vectors from different embedders are not comparable, and a matching dimension does not make them compatible. Re-embedding support is tracked in `docs/discovery/embedding-migration.md`.
+- **`dimension`** (embedder): truncates vectors to that size. For `openai`, unset means `EMBEDDING_DIM`, else 1024 (the previous behavior). For `ollama`, `OLLAMA_EMBEDDING_DIM` and `--ollama-embedding-dim` still win over YAML (default 1024, for `qwen3-embedding:0.6b`). **An explicit dimension is now required for `azure_openai`**: leaving `embedder.dimension` unset fails at startup (E17), because the model's native length is not known without an embed call. Set it in `config/providers/azure_openai.local.yml` (1536 for `text-embedding-3-small`, 3072 for `text-embedding-3-large`). **Do not switch the embedder (provider, model or dimension) on a group that already has vectors without migrating it**; vectors from different embedders are not comparable, and a matching dimension does not make them compatible. See [Embedding migration](#embedding-migration).
 - **`ca_bundle`** (`openai` and `azure_openai` roles): path to a PEM file or CA directory for a gateway behind a corporate CA. Use an **absolute path**: relative paths resolve against the process working directory (`/app` in Docker). Verification is never disabled. `ca_bundle` on an `ollama` role is an error.
 - **Credentials are checked at startup:** an `openai` role needs a real `OPENAI_API_KEY` (the Docker placeholder `abc` is rejected), and an `azure_openai` role needs its endpoint, deployment name, and an API key or managed identity.
 - **Docker:** `config/` is baked into the image, so editing `models.local.yml` or a provider `*.local.yml` needs a rebuild (`docker compose -f docker-compose.local.yml build graphiti-mcp-<group>`; `just start` does not rebuild). Env vars set via `.env` do not.
@@ -312,8 +312,8 @@ Each provider's settings stay in `config/providers/<provider>.yml` (`llm:` and `
 - `LLM_PROVIDER` / `EMBEDDER_PROVIDER`: provider per role, one of `ollama` (default), `openai`, `azure_openai`. See [Provider selection](#provider-selection-per-role). `USE_OLLAMA` is deprecated.
 - `OLLAMA_BASE_URL`: Ollama base URL (default: `http://localhost:11434/v1`)
 - `OLLAMA_LLM_MODEL`: Ollama LLM model name (default: `gemma4:12b`)
-- `OLLAMA_EMBEDDING_MODEL`: Ollama embedding model name (default: `nomic-embed-text`)
-- `OLLAMA_EMBEDDING_DIM`: Ollama embedding dimension (default: `768`)
+- `OLLAMA_EMBEDDING_MODEL`: Ollama embedding model name (default: `qwen3-embedding:0.6b`)
+- `OLLAMA_EMBEDDING_DIM`: Ollama embedding dimension (default: `1024`)
 - `LLM_MAX_TOKENS`: Maximum tokens for LLM responses (default: `8192`)
 
 **Ollama Model Parameters:** You can now configure Ollama-specific model parameters like `num_ctx`, `top_p`, `repeat_penalty`, etc. using YAML configuration files. This provides fine-grained control over model behavior that wasn't previously available through environment variables alone.
@@ -376,8 +376,10 @@ Available arguments:
 - `--use-ollama`: **Deprecated** alias; `true` selects Ollama for both roles, any other value selects OpenAI (or Azure when an Azure endpoint is set)
 - `--ollama-base-url`: Ollama base URL (default: http://localhost:11434/v1)
 - `--ollama-llm-model`: Ollama LLM model name (default: gemma4:12b)
-- `--ollama-embedding-model`: Ollama embedding model name (default: nomic-embed-text)
-- `--ollama-embedding-dim`: Ollama embedding dimension (default: 768)
+- `--ollama-embedding-model`: Ollama embedding model name (default: qwen3-embedding:0.6b)
+- `--ollama-embedding-dim`: Ollama embedding dimension (default: 1024)
+
+> The `graphiti-memory-embeddings` CLI cannot see these `--ollama-embedding-*` flags. Configure the embedder with the provider YAML or the `OLLAMA_EMBEDDING_*` environment variables, so the server and the CLI resolve the same one.
 
 ### Ollama Configuration Examples
 
@@ -394,7 +396,7 @@ uv run src/graphiti_mcp_server.py
 # LLM_PROVIDER=ollama
 # EMBEDDER_PROVIDER=ollama
 # OLLAMA_LLM_MODEL=gemma4:12b
-# OLLAMA_EMBEDDING_MODEL=nomic-embed-text
+# OLLAMA_EMBEDDING_MODEL=qwen3-embedding:0.6b
 ```
 
 **Use a different LLM model:**
@@ -462,8 +464,9 @@ The client sends `think: false`, but thinking-only model variants ignore it and 
 If an MLX model stalls emitting whitespace until it hits the output cap (Ollama issue #18567), the client raises `OllamaOutputTruncatedError`; switch to the model's GGUF tag (for example `qwen3.8:27b-q4_K_M`).
 
 **Common Embedding Models:**
-- `nomic-embed-text` (default) - High-quality embeddings
-- `nomic-embed-text-v2` - Improved version of the default
+- `qwen3-embedding:0.6b` (default, 1024 dimensions) - High-quality multilingual embeddings
+- `nomic-embed-text` (768 dimensions) - The previous default; groups embedded with it need `graphiti-memory-embeddings migrate`
+- `nomic-embed-text-v2` - Improved version of `nomic-embed-text`
 - `all-minilm-l6-v2` - Fast, efficient embeddings
 - `all-MiniLM-L6-v2` - Alternative spelling for the same model
 - `text-embedding-ada-002` - OpenAI-compatible embeddings
@@ -807,6 +810,34 @@ The Graphiti MCP Server container uses the SSE MCP transport. Claude Desktop doe
 
 4.  **Restart Claude Desktop** for the changes to take effect.
 
+## Embedding migration
+
+The server records which embedder wrote each group's vectors. If you change the embedder (the provider, the model or the dimension), a group written by another one reads as `unverified` or `mismatch`: search falls back to keyword results with a notice, and writes to that group are paused, until you resolve it. The default embedder is `qwen3-embedding:0.6b` at 1024 dimensions; a group embedded with another model (for example the previous default, `nomic-embed-text` at 768) needs `graphiti-memory-embeddings migrate`.
+
+**Back up Neo4j before migrating.** Migration rewrites every vector in a group (it writes shadow copies first and swaps them in at the end, and it can be resumed or aborted until the swap). A backup is the only way back after the swap, other than migrating again with the old embedder.
+
+Configure the embedder with the provider YAML (`config/providers/<provider>.yml` and its `*.local.yml`) or the `OLLAMA_EMBEDDING_*` environment variables. The CLI resolves the embedder the same way the server does, but it cannot see the server's `--ollama-embedding-*` flags.
+
+```bash
+graphiti-memory-embeddings status [--group G] [--probe]
+graphiti-memory-embeddings stamp   (--group G | --all) (--from-config | --model M --dimension N [--provider P]) [--force] (--yes | --dry-run)
+graphiti-memory-embeddings migrate (--group G | --all) [--dry-run] [--batch-size 64] [--takeover] [--yes]
+graphiti-memory-embeddings abort   --group G --yes
+```
+
+- **`status`** lists each group's state (`new`, `match`, `unverified`, `mismatch`, `migrating`, `stalled`); `--probe` also lists the vector sizes stored.
+- **`stamp`** records which embedder wrote a group's existing vectors, without changing them. Use it when you did not change embedders. `--from-config` samples stored vectors and refuses unless the configured embedder reproduces them; `--dry-run` prints the sample count, minimum and median and writes nothing.
+- **`migrate`** re-embeds a group with the configured embedder. `--dry-run` prints the plan and a time estimate. A stalled run resumes when you run it again; `--takeover` (one group only) supersedes a live run.
+- **`abort`** abandons a stalled migration before its swap phase.
+
+Every invocation prints the resolved embedder and the Neo4j URI (without credentials) first. Writes need `--yes`. Exit code 0 means done or nothing to do, 2 means refused with nothing written, 1 means failed while running; error lines start with their code (for example `E5b:`). `--all` goes group by group: a refused group is reported and the run continues, a failure stops the rest.
+
+**From a repo checkout:** `just embeddings migrate --all --dry-run`, then `just embeddings migrate --all --yes`.
+
+**In Docker:** `docker compose exec graphiti-mcp-<group> uv run python -m src.embedding_profile.cli migrate --all --dry-run`.
+
+A client that supports elicitation can also call the `migrate_embeddings` MCP tool, which shows the plan and asks you to confirm; the CLI with `--yes` is the path that does not depend on the client.
+
 ## Troubleshooting
 
 ### Ollama Configuration Issues
@@ -824,7 +855,7 @@ The Graphiti MCP Server container uses the SSE MCP transport. Claude Desktop doe
 
 **Embedding dimension mismatch:**
 - Ensure `OLLAMA_EMBEDDING_DIM` matches your embedding model's output dimension
-- Common dimensions: 384 (all-minilm-l6-v2), 768 (nomic-embed-text), 1536 (nomic-embed-text-v2)
+- Common dimensions: 384 (all-minilm-l6-v2), 768 (nomic-embed-text), 1024 (qwen3-embedding:0.6b, the default), 1536 (`text-embedding-3-small`)
 
 **Performance issues:**
 - Try smaller models for faster response times

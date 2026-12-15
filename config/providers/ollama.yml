@@ -49,13 +49,7 @@ llm:
 
 embedder:
   # Basic embedder configuration
-  model: "nomic-embed-text"
+  model: "qwen3-embedding:0.6b"
   base_url: "http://localhost:11434/v1"
-  dimension: 768
-
-  # Ollama-specific embedding parameters (if supported by the model)
-  model_parameters:
-    # Options for the embedding model
-    # truncate: true
-    # Context window size - number of tokens to consider for context
-    num_ctx: 4096
+  dimension: 1024
+  # The embedder uses the OpenAI-compatible /v1/embeddings endpoint, which takes no model_parameters.

@@ -151,4 +151,4 @@ def test_45_compose_selects_providers_per_role_and_drops_use_ollama():
     assert not any(line.startswith("USE_OLLAMA") for line in lines)
     assert "LLM_PROVIDER=${LLM_PROVIDER:-}" in lines
     assert "EMBEDDER_PROVIDER=${EMBEDDER_PROVIDER:-}" in lines
-    assert "OLLAMA_EMBEDDING_DIM=768" in lines  # D11: unchanged
+    assert "OLLAMA_EMBEDDING_DIM=1024" in lines  # Batch 8: the new default
