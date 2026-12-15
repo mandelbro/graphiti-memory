@@ -8,6 +8,7 @@
   - `src/embedding_profile/leases.py`: the lock-first writer leases.
   - `src/embedding_profile/acquire.py`: acquiring the migration lease and draining writers (Revision 12).
   - `src/embedding_profile/migration.py`: re-embed and swap.
+  - `src/embedding_profile/abort.py`: abort (Revision 14).
   - `src/embedding_profile/guard.py`: the tool-facing guard.
   - `src/embedding_profile/cli.py`: the CLI.
   - `src/tools/migration_tools.py`: the `migrate_embeddings` MCP tool.
@@ -107,12 +108,17 @@ class MigrationBusy(Exception): notice: str
 class Superseded(Exception): ...
 class SwapInProgress(MigrationBusy): ...   # E13 (Revision 13)
 class DrainTimeout(Exception): ...         # E12 (Revision 13)
+class NothingToAbort(Exception): ...       # E7 (Revision 14)
+class CommunityNodesPresent(Exception): ... # E15 (Revision 14)
 
 @asynccontextmanager
 async def writer_lease(driver, group_id, configured, *, kind: Literal["add", "delete", "clear"]) -> AsyncIterator[None]: ...  # D9
 
 # src/embedding_profile/acquire.py (Revision 12)
 async def acquire_migration(driver, group_id, target, *, owner_id: str, takeover: bool = False) -> str: ...  # D10.1; returns migration_id
+
+# src/embedding_profile/abort.py (Revision 14)
+async def abort(driver, group_id, configured: EmbedderIdentity) -> GroupStatus: ...   # D10.6, Revision 14
 
 # src/embedding_profile/migration.py
 @dataclass
@@ -127,7 +133,6 @@ class MigrationPlan:
 async def plan(driver, embedder, group_id, target, *, estimate: bool) -> MigrationPlan: ...
 async def migrate(driver, embedder, group_id, target, *, owner_id: str, batch_size: int = 64,
                   takeover: bool = False) -> GroupStatus: ...
-async def abort(driver, group_id, configured: EmbedderIdentity) -> GroupStatus: ...   # D10.6, Revision 14
 ```
 
 **MCP surface:**
@@ -536,3 +541,4 @@ Lands last, after the guard exists, because it changes what an unconfigured inst
 
 **Revision 14 (2026-12-12, lead decision at the Batch 5d red gate):**
 - `abort` takes the configured identity, because the `GroupStatus` it returns is derived against it: `abort(driver, group_id, configured)`. It takes no `owner_id`. D4 already says a live migration is never aborted, not even by its owner: stop the owner, then abort once the group reads `stalled`. Under Revision 13 a failed run releases its lease, so its group is abortable at once.
+- `abort` lives in `src/embedding_profile/abort.py`. It locks the profile before reading it, refuses with E7 (`NothingToAbort`), E2 or E13 without changing anything, and calls `guard.invalidate(group_id)` only after a successful commit. E15 raises `CommunityNodesPresent` when the group holds one or more Community nodes, counted before acquire. E9 returns the group's status without writing.
