@@ -127,7 +127,7 @@ class MigrationPlan:
 async def plan(driver, embedder, group_id, target, *, estimate: bool) -> MigrationPlan: ...
 async def migrate(driver, embedder, group_id, target, *, owner_id: str, batch_size: int = 64,
                   takeover: bool = False) -> GroupStatus: ...
-async def abort(driver, group_id) -> GroupStatus: ...   # D10.6
+async def abort(driver, group_id, configured: EmbedderIdentity) -> GroupStatus: ...   # D10.6, Revision 14
 ```
 
 **MCP surface:**
@@ -533,3 +533,6 @@ Lands last, after the guard exists, because it changes what an unconfigured inst
 - `last_error` and `last_error_at` describe the run that currently owns the migration. Any acquire that takes ownership (resume of a stalled lease, takeover, or retarget) clears both in the same transaction, because the new run has not failed. The flip and abort remove them with the other migration fields. The failure itself is still logged when it happens (E3), so clearing the field loses no record. Tests pin the clear for resume, takeover and retarget.
 - A run that ends in failure releases its lease at once. When the engine records an embedder failure (E3), or acquire gives up on the drain (E12), the same fenced transaction sets `lease_until = datetime()`. The group then reads `stalled` immediately, so the operator can rerun `migrate` to resume without waiting out the 2-minute lease. Tests pin both cases.
 - Names and boundaries from Batch 5c: E13 raises `SwapInProgress` (a `MigrationBusy`), and E12 raises `DrainTimeout`. E12 records no `last_error`, because no embedder failed; it only releases the lease. `acquire_migration` gains a keyword-only `after_lock` test hook beside `migrate`'s. Lease release on failure covers E3 and E12 only. Any other failure during a run, such as a Neo4j error mid-swap, leaves the lease to lapse after 2 minutes, as a crashed process would.
+
+**Revision 14 (2026-12-12, lead decision at the Batch 5d red gate):**
+- `abort` takes the configured identity, because the `GroupStatus` it returns is derived against it: `abort(driver, group_id, configured)`. It takes no `owner_id`. D4 already says a live migration is never aborted, not even by its owner: stop the owner, then abort once the group reads `stalled`. Under Revision 13 a failed run releases its lease, so its group is abortable at once.
