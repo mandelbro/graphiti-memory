@@ -5,7 +5,9 @@ import statistics
 
 from src.embedding_profile.profile import EmbedderIdentity
 from src.embedding_profile.stamp import StampResult, stamp
-from tests.embedding_fakes import FakeEmbedder
+from tests.embedding_fakes import OLD, FakeEmbedder
+from tests.lease_helpers import seed_profile
+from tests.migration_helpers import seed_graph
 
 OTHER_768 = EmbedderIdentity(
     "ollama", "qwen-b", 768
@@ -104,3 +106,17 @@ async def run_stamp(driver, embedder, group, **kwargs) -> StampResult:
     return await stamp(
         driver, embedder, group, identity, configured=configured, **kwargs
     )
+
+
+LEGACY = EmbedderIdentity(
+    "legacy", OLD.model, OLD.dimension
+)  # same space, other provider label
+
+
+async def stored_by_a_as_legacy(driver, group, fake_a):
+    """An active profile whose provider label differs, so a rewrite is visible."""
+    await seed_profile(driver, group, LEGACY)
+    await seed_graph(driver, group, fake_a)
+
+
+MIGRATING = {"live": False, "stalled": True}
