@@ -99,8 +99,9 @@ class StampResult:                         # Revision 15
     written: bool
     refusal: str | None                    # dry run only: the refusal a real run would raise (code and message)
 
-async def stamp(driver, embedder, group_id, identity, *, from_config: bool, force: bool = False,
-                dry_run: bool = False) -> StampResult: ...   # Revision 15
+async def stamp(driver, embedder, group_id, identity, configured, *, from_config: bool,
+                force: bool = False, dry_run: bool = False,
+                before_write=None) -> StampResult: ...   # Revision 15; before_write is a test hook
 async def delete_group_records(driver, group_id) -> None: ...   # profile, shadows, leases
 
 # src/embedding_profile/guard.py
@@ -560,3 +561,4 @@ Lands last, after the guard exists, because it changes what an unconfigured inst
 - **Dry run on a failing verdict:** `dry_run=True` never raises the check refusals E5, E5b, E8 or E10. It returns the `StampResult`, with every statistic it gathered, `written = False` and `refusal` set to the code and message a real run would raise. This is what the outcome check's S7 calibration needs: the qwen dry run must print its minimum even though the verdict is a refusal. E2 (a migrating or stalled group) still raises, because no check runs there.
 - **Explicit identity equal to the configured one:** it samples, exactly as `--from-config` does. An embedder is available, and skipping would make `--model/--dimension` a quiet bypass of S7. Only an explicit identity that differs from the configured one skips sampling, with `sample_check = skipped_explicit_identity`.
 - **"Existence" in the N1 re-read (test 35a):** whether the group holds vectors, the D3 existence query. The re-read compares `writer_seq`, the profile status (absent counts as a status) and vector existence, and any change gives E2 "group changed during stamp".
+- `stamp` also takes the configured identity, which the explicit-identity rulings compare against, and a keyword-only `before_write` test hook that runs between validation and the lock-first write (test 35a). Its size query runs in an explicit transaction with a timeout, never through `execute_query`: the driver retries transient errors there for up to 30 s, which would turn E10 into a silent wait.
