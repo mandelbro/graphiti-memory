@@ -172,7 +172,7 @@ Each invocation first prints the resolved embedder identity and the Neo4j URI, n
 **D1. Storage outside graphiti's nodes.** None of these labels is `:Entity`, `:Episodic`, `:Community` or `:Saga`, so graphiti's reads, searches, `properties(n) AS attributes` and its LLM dedup prompts never see them.
 
 - **`:EmbeddingProfile`** is one node per group:
-  - `{group_id, provider, model, dimension, status: 'active'|'migrating', updated_at, writer_seq}`;
+  - `{group_id, provider, model, dimension, status: 'active'|'migrating', writer_seq}` (Revision 15 drops `updated_at`: no reader needs it, and the migration fields carry their own timestamps);
   - while migrating, also `migration_id, target_provider, target_model, target_dimension, phase, owner_id, lease_until, migration_started_at, prior_provider, prior_model, prior_dimension`;
   - `last_error, last_error_at`.
 - **`:EmbeddingShadow`** is one node per pending vector: `{group_id, kind: 'node'|'edge', target_uuid, model, dimension, migration_id, vec}`. The `vec` property is written with `db.create.setNodeVectorProperty`.
@@ -566,3 +566,4 @@ Lands last, after the guard exists, because it changes what an unconfigured inst
 - On a dry run that would be refused, `sample_check` reads `failed` when sampling ran and refused (E5b), and `not_run` when an earlier refusal stopped it before sampling (E5, E8, E10).
 - **Refusal order.** `stamp` checks in this order and stops at the first refusal: E2 (the group is `migrating` or `stalled`), then E8 (a stored identity differs from the one being stamped, unless `--force`), then E10 (the size query timed out), then E5 (sizes), then E5b (samples). E8 comes before the size query because it needs only the profile read, it is the more fundamental mistake, and it spares an unbounded query whose answer cannot change the outcome. `--force` skips E8, E10, E5 and E5b but never E2. A dry run reports the first refusal in this order.
 - `configured` is keyword-only, and `size_timeout` (default 30 s, the E10 bound) is a keyword parameter so tests can shorten it.
+- A sampled vector whose length differs from the stored one is E5b: a vector of another length cannot have come from the configured model. The message names both lengths. A dry run reports it in `refusal` like any other E5b.
