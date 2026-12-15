@@ -6,6 +6,7 @@ All time decisions (lease renewal, expiry) are Cypher `datetime()`; Python only 
 """
 
 import asyncio
+import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -20,6 +21,8 @@ from src.embedding_profile.profile import (
     GroupStatus,
     get_group_status,
 )
+
+logger = logging.getLogger(__name__)
 
 _FENCE = """
 MATCH (p:EmbeddingProfile {group_id: $g}) WHERE p.owner_id = $me AND p.migration_id = $mid
@@ -49,7 +52,7 @@ RETURN r.uuid AS uuid, r.fact AS text LIMIT $n
 }
 
 # MERGE on (target_uuid, kind) alone is correct only because a retarget deletes every shadow of
-# the group first (D10.1, 5c); a lazier retarget must change this key.
+# the group first (D10.1, acquire._RETARGET); a lazier retarget must change this key.
 _WRITE_SHADOWS = """
 UNWIND $rows AS row
 MERGE (s:EmbeddingShadow {target_uuid: row.uuid, kind: $kind})
@@ -83,7 +86,7 @@ _SET_SWAP_PHASE = "MATCH (p:EmbeddingProfile {group_id: $g}) SET p.phase = 'swap
 
 _RECORD_ERROR = """
 MATCH (p:EmbeddingProfile {group_id: $g})
-SET p.last_error = $error, p.last_error_at = datetime()
+SET p.last_error = $error, p.last_error_at = datetime(), p.lease_until = datetime()
 """
 
 _SWAP_BATCH = """
@@ -187,6 +190,12 @@ class _Run:
         return [dict(r) for r in records]
 
     async def fail(self, message: str, cause: BaseException | None = None):
+        logger.error(
+            "embedding migration %s of group %s failed: %s",
+            self.migration_id,
+            self.group_id,
+            message,
+        )
         await self.fenced((_RECORD_ERROR, {"error": message}), renew=False)
         raise EmbedderFailed(message) from cause
 
@@ -288,10 +297,11 @@ async def migrate(
     target: EmbedderIdentity,
     *,
     owner_id: str,
+    takeover: bool = False,
     batch_size: int = 64,
     swap_batch_size: int = 500,
     poll_interval: float = 5.0,
-    drain_timeout: float = 1200.0,  # @TODO 5c: enforce (E12)
+    drain_timeout: float = 1200.0,
     lease_seconds: float = 120.0,
     cache_window_seconds: float = 35.0,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
@@ -304,14 +314,15 @@ async def migrate(
     `before_batch(index)` is awaited before each re-embed batch; the index is 0-based and
     continuous across entities, then edges.
     """
-    # @TODO 5c: takeover and retarget in acquire.
     migration_id = await acquire_migration(
         driver,
         group_id,
         target,
         owner_id=owner_id,
         poll_interval=poll_interval,
+        drain_timeout=drain_timeout,
         lease_seconds=lease_seconds,
+        takeover=takeover,
     )
     run = _Run(
         driver, embedder, group_id, target, owner_id, migration_id, lease_seconds

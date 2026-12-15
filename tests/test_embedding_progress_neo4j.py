@@ -19,7 +19,7 @@ from src.embedding_profile.migration import EmbedderFailed, migrate
 from src.embedding_profile.profile import get_group_status
 from tests.embedding_fakes import CONFIGURED, OLD, FakeEmbedder
 from tests.lease_helpers import seed_profile
-from tests.migration_helpers import seed_graph
+from tests.migration_helpers import entity_uuids, fact_uuids, seed_graph
 
 pytestmark = pytest.mark.integration
 
@@ -112,8 +112,9 @@ async def test_re_embed_progress_counts_shadows_against_items_with_text(
         params={"g": group_id},
     )
     await seed_migration(neo4j_driver, group_id)
-    entity_ids = [u for u in texts if "-e" in u]
-    fact_ids = [u for u in texts if "-f" in u]
+    entity_ids = entity_uuids(texts, group_id)
+    fact_ids = fact_uuids(texts, group_id)
+    assert len(entity_ids) == 3 and len(fact_ids) == 2
     await seed_shadows(neo4j_driver, group_id, "node", entity_ids[:2])
     await seed_shadows(neo4j_driver, group_id, "edge", fact_ids[:1])
     await seed_shadows(neo4j_driver, group_id, "node", entity_ids[2:], "older-run")
@@ -130,9 +131,9 @@ async def test_swap_progress_counts_down_with_the_shadows_still_waiting_to_swap(
 ):
     texts = await seed_graph(neo4j_driver, group_id, fake_a)
     await seed_migration(neo4j_driver, group_id, phase="swap")
-    await seed_shadows(
-        neo4j_driver, group_id, "node", [u for u in texts if "-e" in u][:1]
-    )
+    shadowed = entity_uuids(texts, group_id)[:1]
+    assert len(shadowed) == 1
+    await seed_shadows(neo4j_driver, group_id, "node", shadowed)
 
     progress = (await status_of(neo4j_driver, group_id)).migration
 

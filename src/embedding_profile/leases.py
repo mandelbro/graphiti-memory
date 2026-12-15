@@ -32,6 +32,14 @@ class Superseded(Exception):
     """A fenced transaction matched no row: another owner took over, or the profile is gone (E16)."""
 
 
+class SwapInProgress(Exception):
+    """E13: a retarget or abort during phase 'swap'."""
+
+
+class DrainTimeout(Exception):
+    """E12: writer leases did not drain in time; the profile stays migrating."""
+
+
 class MigrationBusy(Exception):
     def __init__(self, notice: str):
         super().__init__(notice)

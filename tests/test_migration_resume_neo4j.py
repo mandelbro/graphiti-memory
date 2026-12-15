@@ -4,36 +4,26 @@ A run "crashes" by raising from an injected hook or from the embedder; the lease
 group reads `stalled` soon after, and a rerun resumes the same migration.
 """
 
-import asyncio
 import re
 
 import pytest
 
-from src.embedding_profile.leases import MigrationBusy
-from src.embedding_profile.migration import EmbedderFailed, migrate
-from src.embedding_profile.profile import EmbedderIdentity, get_group_status
+from src.embedding_profile.migration import EmbedderFailed
+from src.embedding_profile.profile import get_group_status
 from tests.embedding_fakes import CONFIGURED
 from tests.migration_helpers import (
+    crash_in_swap,
+    entity_uuids,
     expected_vectors,
+    fact_uuids,
     profile_row,
     read_vectors,
     run_migrate,
     shadow_count,
+    stall_in_reembed,
 )
 
 pytestmark = pytest.mark.integration
-
-LAPSE = 0.3  # lease length of the crashing run
-AFTER_LAPSE = 0.5
-
-
-async def stall_in_reembed(driver, embedder, group):
-    embedder.fail_on_call = 2
-    with pytest.raises(EmbedderFailed):
-        await run_migrate(driver, embedder, group, batch_size=2, lease_seconds=LAPSE)
-    await asyncio.sleep(AFTER_LAPSE)
-    embedder.fail_on_call = None
-
 
 # --- test 22 -------------------------------------------------------------------------------
 
@@ -67,8 +57,9 @@ async def test_a_rerun_embeds_only_the_items_that_still_have_no_shadow(
     status = await run_migrate(neo4j_driver, fake_b, group_id, batch_size=2)
 
     sent = [text for call in fake_b.calls for text in call]
-    entities = {text for uuid, text in seeded.items() if "-e" in uuid}
-    facts = {text for uuid, text in seeded.items() if "-f" in uuid}
+    entities = {seeded[u] for u in entity_uuids(seeded, group_id)}
+    facts = {seeded[u] for u in fact_uuids(seeded, group_id)}
+    assert len(entities) == 3 and len(facts) == 2
     assert sorted(sent) == sorted([*(entities - set(first_run)), *facts])
     assert status.state == "match"
     assert await read_vectors(neo4j_driver, group_id) == expected_vectors(
@@ -110,31 +101,9 @@ async def test_resuming_keeps_the_migration_id_and_start_time(
     assert seen[0]["lease_renewed_at"] > before["lease_renewed_at"]
 
 
-DIFFERENT_TARGETS = {
-    "same model, new dimension": EmbedderIdentity("ollama", CONFIGURED.model, 512),
-    "new model, same dimension": EmbedderIdentity(
-        "ollama", "some-other-model", CONFIGURED.dimension
-    ),
-}
-
-
-@pytest.mark.parametrize(
-    "other", DIFFERENT_TARGETS.values(), ids=DIFFERENT_TARGETS.keys()
-)
-async def test_a_stalled_migration_is_not_resumed_toward_a_different_target(
-    neo4j_driver, group_id, seeded, fake_b, other
-):
-    await stall_in_reembed(neo4j_driver, fake_b, group_id)
-    before = await profile_row(neo4j_driver, group_id)
-
-    with pytest.raises(MigrationBusy):
-        await migrate(
-            neo4j_driver, fake_b, group_id, other, owner_id="m3"
-        )  # @TODO 5c: retarget
-
-    assert (await profile_row(neo4j_driver, group_id))["migration_id"] == before[
-        "migration_id"
-    ]
+# The "stalled migration is not resumed toward a different target" tests were converted: since 5c a
+# stalled migration given a different target is retargeted (D10.1, X2), so they now live in
+# test_migration_acquire_neo4j.py as single-field retarget arms (model-only and dimension-only).
 
 
 async def test_a_swap_resumed_without_a_start_time_waits_the_whole_cache_window(
@@ -175,27 +144,6 @@ async def test_a_wrong_count_of_vectors_is_an_embedder_failure_with_no_shadow(
 
 
 # --- test 23 -------------------------------------------------------------------------------
-
-
-class Crash(Exception):
-    pass
-
-
-async def crash_in_swap(driver, embedder, group):
-    async def before_swap_batch(index: int) -> None:
-        if index == 1:  # swap batch 0 has committed its two items
-            raise Crash
-
-    with pytest.raises(Crash):
-        await run_migrate(
-            driver,
-            embedder,
-            group,
-            swap_batch_size=2,
-            lease_seconds=LAPSE,
-            before_swap_batch=before_swap_batch,
-        )
-    await asyncio.sleep(AFTER_LAPSE)
 
 
 async def test_a_run_that_crashes_in_the_swap_stalls_in_phase_swap(

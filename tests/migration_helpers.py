@@ -1,10 +1,26 @@
 """Seeding and reading helpers for the migration engine tests (Neo4j, throwaway DB only)."""
 
-from src.embedding_profile.migration import migrate
+import asyncio
+
+import pytest
+
+from src.embedding_profile.migration import EmbedderFailed, migrate
 from tests.embedding_fakes import CONFIGURED, FakeEmbedder
 
 ENTITY_NAMES = ("alpha", "beta", "gamma")
 FACT_TEXTS = ("alpha knows beta", "beta likes gamma")
+
+
+def entity_uuids(texts: dict[str, str], group: str) -> list[str]:
+    """The seeded entity uuids, selected by the exact ids seed_graph builds."""
+    return [
+        u for u in (f"{group}-e{i}" for i in range(len(ENTITY_NAMES))) if u in texts
+    ]
+
+
+def fact_uuids(texts: dict[str, str], group: str) -> list[str]:
+    """The seeded fact uuids, selected by the exact ids seed_graph builds."""
+    return [u for u in (f"{group}-f{i}" for i in range(len(FACT_TEXTS))) if u in texts]
 
 
 async def seed_graph(driver, group: str, embedder: FakeEmbedder) -> dict[str, str]:
@@ -86,3 +102,36 @@ async def run_migrate(driver, embedder, group, **kwargs):
     return await migrate(
         driver, embedder, group, CONFIGURED, owner_id=owner_id, **kwargs
     )
+
+
+LAPSE = 0.3  # lease length of the crashing run
+AFTER_LAPSE = 0.5
+
+
+async def stall_in_reembed(driver, embedder, group):
+    embedder.fail_on_call = 2
+    with pytest.raises(EmbedderFailed):
+        await run_migrate(driver, embedder, group, batch_size=2, lease_seconds=LAPSE)
+    await asyncio.sleep(AFTER_LAPSE)
+    embedder.fail_on_call = None
+
+
+class Crash(Exception):
+    pass
+
+
+async def crash_in_swap(driver, embedder, group):
+    async def before_swap_batch(index: int) -> None:
+        if index == 1:  # swap batch 0 has committed its two items
+            raise Crash
+
+    with pytest.raises(Crash):
+        await run_migrate(
+            driver,
+            embedder,
+            group,
+            swap_batch_size=2,
+            lease_seconds=LAPSE,
+            before_swap_batch=before_swap_batch,
+        )
+    await asyncio.sleep(AFTER_LAPSE)
