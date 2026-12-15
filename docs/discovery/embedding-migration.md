@@ -97,6 +97,7 @@ class StampResult:                         # Revision 15
     samples: int; min_cosine: float | None; median_cosine: float | None
     sample_check: Literal["passed", "skipped_no_vectors", "skipped_explicit_identity", "forced"]
     written: bool
+    refusal: str | None                    # dry run only: the refusal a real run would raise (code and message)
 
 async def stamp(driver, embedder, group_id, identity, *, from_config: bool, force: bool = False,
                 dry_run: bool = False) -> StampResult: ...   # Revision 15
@@ -555,3 +556,7 @@ Lands last, after the guard exists, because it changes what an unconfigured inst
 **Revision 15 (2026-12-12, lead decision before the Batch 6 red):**
 - `stamp` returns a `StampResult`, because a `GroupStatus` can't carry the sizes and sample statistics D5 says the output reports, and it takes `dry_run` for F5. Refusals are exceptions: `SizeContradiction` (E5), `SamplesMismatch` (E5b), `IdentityConflict` (E8) and `SizeQueryTimeout` (E10). E2 reuses `MigrationBusy`.
 - "No samples to verify" (E5b) applies only to a group that holds vectors. A `new` group has none, so there is nothing to contradict: D4 lets it be stamped, the size and sample checks are skipped, and `sample_check` reads `skipped_no_vectors`. A group whose vectors all sit on items with empty text still gets E5b, as test 34 says.
+- **New group with `--from-config`:** it stamps with `sample_check = skipped_no_vectors`, as above. There is nothing to verify, and D4 allows it.
+- **Dry run on a failing verdict:** `dry_run=True` never raises the check refusals E5, E5b, E8 or E10. It returns the `StampResult`, with every statistic it gathered, `written = False` and `refusal` set to the code and message a real run would raise. This is what the outcome check's S7 calibration needs: the qwen dry run must print its minimum even though the verdict is a refusal. E2 (a migrating or stalled group) still raises, because no check runs there.
+- **Explicit identity equal to the configured one:** it samples, exactly as `--from-config` does. An embedder is available, and skipping would make `--model/--dimension` a quiet bypass of S7. Only an explicit identity that differs from the configured one skips sampling, with `sample_check = skipped_explicit_identity`.
+- **"Existence" in the N1 re-read (test 35a):** whether the group holds vectors, the D3 existence query. The re-read compares `writer_seq`, the profile status (absent counts as a status) and vector existence, and any change gives E2 "group changed during stamp".
