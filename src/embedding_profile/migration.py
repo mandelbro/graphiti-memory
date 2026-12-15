@@ -7,16 +7,23 @@ All time decisions (lease renewal, expiry) are Cypher `datetime()`; Python only 
 
 import asyncio
 import logging
+import time
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from typing import Any
 
 from graphiti_core.driver.driver import GraphDriver
 from graphiti_core.embedder.client import EmbedderClient
 
 from src.embedding_profile import guard
-from src.embedding_profile.acquire import acquire_migration
-from src.embedding_profile.leases import CommunityNodesPresent, Superseded
+from src.embedding_profile.acquire import acquire_migration, classify_migrating
+from src.embedding_profile.leases import (
+    CommunityNodesPresent,
+    MigrationBusy,
+    Superseded,
+)
 from src.embedding_profile.profile import (
+    SELECTABLE,
     EmbedderIdentity,
     GroupStatus,
     get_group_status,
@@ -36,19 +43,12 @@ SET p.writer_seq = p.writer_seq + 1,
 RETURN p.writer_seq AS writer_seq
 """
 
+_NOT_SHADOWED = "AND NOT EXISTS {{ MATCH (:EmbeddingShadow {{target_uuid: {v}.uuid, kind: '{kind}', migration_id: $mid}}) }}"
 _UNSHADOWED = {
-    "node": """
-MATCH (e:Entity {group_id: $g})
-WHERE e.name IS NOT NULL AND e.name <> ''
-  AND NOT EXISTS { MATCH (:EmbeddingShadow {target_uuid: e.uuid, kind: 'node', migration_id: $mid}) }
-RETURN e.uuid AS uuid, e.name AS text LIMIT $n
-""",
-    "edge": """
-MATCH ()-[r:RELATES_TO {group_id: $g}]->()
-WHERE r.fact IS NOT NULL AND r.fact <> ''
-  AND NOT EXISTS { MATCH (:EmbeddingShadow {target_uuid: r.uuid, kind: 'edge', migration_id: $mid}) }
-RETURN r.uuid AS uuid, r.fact AS text LIMIT $n
-""",
+    "node": f"{SELECTABLE['node']} {_NOT_SHADOWED.format(v='e', kind='node')} "
+    "RETURN e.uuid AS uuid, e.name AS text LIMIT $n",
+    "edge": f"{SELECTABLE['edge']} {_NOT_SHADOWED.format(v='r', kind='edge')} "
+    "RETURN r.uuid AS uuid, r.fact AS text LIMIT $n",
 }
 
 # MERGE on (target_uuid, kind) alone is correct only because a retarget deletes every shadow of
@@ -135,12 +135,73 @@ REMOVE p.migration_id, p.phase, p.owner_id, p.lease_until, p.lease_renewed_at,
 """
 
 
+_COUNT = {
+    "node": f"{SELECTABLE['node']} RETURN count(e) AS n",
+    "edge": f"{SELECTABLE['edge']} RETURN count(r) AS n",
+}
+_SAMPLE = {
+    "node": f"{SELECTABLE['node']} RETURN e.name AS text LIMIT $n",
+    "edge": f"{SELECTABLE['edge']} RETURN r.fact AS text LIMIT $n",
+}
+
+
 async def _count_communities(driver: GraphDriver, group_id: str) -> int:
     records, _, _ = await driver.execute_query(
         "MATCH (c:Community {group_id: $g}) RETURN count(c) AS n",
         params={"g": group_id},
     )
     return records[0]["n"]
+
+
+async def _require_no_communities(driver: GraphDriver, group_id: str) -> None:
+    communities = await _count_communities(driver, group_id)
+    if communities:
+        raise CommunityNodesPresent(
+            f"group {group_id} has {communities} Community node(s), whose embeddings "
+            f"migrate does not rewrite (E15)"
+        )
+
+
+_MIGRATION_ROW = """
+MATCH (p:EmbeddingProfile {group_id: $g})
+RETURN p.phase AS phase, p.owner_id AS owner, p.target_provider AS target_provider,
+       p.target_model AS target_model, p.target_dimension AS target_dimension
+"""
+
+
+async def _migration_row(
+    driver: GraphDriver, group_id: str, status: GroupStatus
+) -> dict[str, Any]:
+    """The fields `classify_migrating` reads, as acquire sees them (a null target included)."""
+    records, _, _ = await driver.execute_query(_MIGRATION_ROW, params={"g": group_id})
+    progress = status.migration
+    return {
+        **records[0],
+        "lease_expired": status.state == "stalled",
+        "lease_age": None if progress is None else progress.lease_age_seconds,
+    }
+
+
+async def precheck(
+    driver: GraphDriver, group_id: str, target: EmbedderIdentity
+) -> GroupStatus:
+    """Read-only: the refusals `migrate` (without takeover) would give before it writes.
+
+    Returns the status when `migrate` would do nothing (match or new, E9). Raises
+    CommunityNodesPresent (E15), MigrationBusy (E2, a live migration) or SwapInProgress (E13,
+    a retarget of a stalled run that is already swapping). It is advisory: `migrate` decides.
+    """
+    status = await get_group_status(driver, group_id, target)
+    if status.state in ("match", "new"):
+        return status
+    await _require_no_communities(driver, group_id)
+    if status.state in ("migrating", "stalled"):
+        row = await _migration_row(driver, group_id, status)
+        try:
+            classify_migrating(group_id, row, target)
+        except MigrationBusy:
+            raise MigrationBusy(guard.notice_for([status])) from None
+    return status
 
 
 class EmbedderFailed(Exception):
@@ -325,12 +386,7 @@ async def migrate(
     status = await get_group_status(driver, group_id, target)
     if status.state in ("match", "new"):
         return status  # E9: nothing to migrate, and nothing is written
-    communities = await _count_communities(driver, group_id)
-    if communities:
-        raise CommunityNodesPresent(
-            f"group {group_id} has {communities} Community node(s), whose embeddings "
-            f"migrate does not rewrite (E15)"
-        )
+    await _require_no_communities(driver, group_id)
     migration_id = await acquire_migration(
         driver,
         group_id,
@@ -357,3 +413,61 @@ async def migrate(
     )
     guard.invalidate(group_id)
     return await get_group_status(driver, group_id, target)
+
+
+@dataclass
+class MigrationPlan:
+    group_id: str
+    source: EmbedderIdentity | None
+    target: EmbedderIdentity
+    entities: int
+    facts: int
+    estimated_seconds: float | None
+
+
+async def plan(
+    driver: GraphDriver,
+    embedder: EmbedderClient,
+    group_id: str,
+    target: EmbedderIdentity,
+    *,
+    estimate: bool,
+    sample: int = 8,
+    clock: Callable[[], float] = time.monotonic,
+) -> MigrationPlan:
+    """What `migrate` would rewrite in the group, and optionally how long that takes (D12).
+
+    Counts use the selection the re-embed loop uses (named entities, facts with text), whether
+    or not an item already has a vector. The estimate embeds up to `sample` of those texts,
+    times them with `clock`, and extrapolates over the total. Nothing is written.
+    """
+    status = await get_group_status(driver, group_id, target)
+    entities = await _count(driver, _COUNT["node"], group_id)
+    facts = await _count(driver, _COUNT["edge"], group_id)
+    total = entities + facts
+    seconds: float | None = None
+    if estimate:
+        seconds = 0.0
+        if total:
+            texts = await _sample_texts(driver, group_id, sample)
+            started = clock()
+            await embedder.create_batch(texts)
+            seconds = (clock() - started) / len(texts) * total
+    return MigrationPlan(group_id, status.stored, target, entities, facts, seconds)
+
+
+async def _count(driver: GraphDriver, cypher: str, group_id: str) -> int:
+    records, _, _ = await driver.execute_query(cypher, params={"g": group_id})
+    return records[0]["n"]
+
+
+async def _sample_texts(driver: GraphDriver, group_id: str, sample: int) -> list[str]:
+    texts: list[str] = []
+    for kind in ("node", "edge"):
+        if len(texts) >= sample:
+            break
+        records, _, _ = await driver.execute_query(
+            _SAMPLE[kind], params={"g": group_id, "n": sample - len(texts)}
+        )
+        texts += [record["text"] for record in records]
+    return texts

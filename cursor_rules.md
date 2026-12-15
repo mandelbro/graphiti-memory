@@ -31,4 +31,10 @@
 - **Prioritize specific matches:** More specific information takes precedence over general information.
 - **Be proactive:** If you notice patterns in user behavior, consider storing them as preferences or procedures.
 
+### Embedder Changes
+
+- **Notices are for the user:** If a tool result says to tell the user the group's embedder is unverified, mismatched or migrating, pass that on. Do not retry the write.
+- **`migrate_embeddings`:** Call it with `confirm=False` to show the plan (entities, facts, source and target). Call it with `confirm=True` only when the user asks to migrate; the user then approves in a dialog. Never call it on your own initiative.
+- **`get_status`:** `details.embeddings` lists each group's embedder state, and `details.embeddings_tool_runs` shows why the latest migration started from this server was refused.
+
 **Remember:** The knowledge graph is your memory. Use it consistently to provide personalized assistance that respects the user's established preferences, procedures, and factual context.

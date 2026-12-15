@@ -712,7 +712,8 @@ The Graphiti MCP server exposes the following tools:
 - `get_entity_edge`: Get an entity edge by its UUID
 - `get_episodes`: Get the most recent episodes for a specific group
 - `clear_graph`: Delete all data for one `group_id` (defaults to the server's group); other groups are never touched
-- `get_status`: Get the status of the Graphiti MCP server and Neo4j connection
+- `migrate_embeddings`: Re-embed one group with the configured embedder; `confirm=False` returns the plan, `confirm=True` asks the user to approve first
+- `get_status`: Get the status of the Graphiti MCP server and Neo4j connection and the embedder state of each group
 
 ## Working with JSON Data
 

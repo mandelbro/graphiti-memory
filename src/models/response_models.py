@@ -65,3 +65,14 @@ class StatusResponse(BaseModel):
     status: str
     message: str
     details: dict[str, Any] | None = None
+
+
+class MigrationPlanResponse(BaseModel):
+    """What `migrate_embeddings` would rewrite in a group (spec D12)."""
+
+    group_id: str
+    source: str | None
+    target: str
+    entities: int
+    facts: int
+    estimated_seconds: float | None = None

@@ -144,7 +144,7 @@ async def initialize_graphiti(
 ) -> Graphiti:
     """Initialize the Graphiti client with the configured settings."""
     # Import tools here to avoid circular imports
-    from src.tools import management_tools, memory_tools
+    from src.tools import management_tools, memory_tools, migration_tools
     from src.tools import search_tools as search_tools_module
 
     try:
@@ -217,6 +217,7 @@ async def initialize_graphiti(
         memory_tools.set_globals(graphiti_client, config)
         search_tools_module.set_globals(graphiti_client, config)
         management_tools.set_globals(graphiti_client, config)
+        migration_tools.set_globals(graphiti_client, config)
         guard.configure(graphiti_client.driver, identity_from_config(config.embedder))
 
         return graphiti_client

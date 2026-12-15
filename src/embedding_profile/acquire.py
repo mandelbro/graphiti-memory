@@ -7,6 +7,7 @@ import asyncio
 import time
 import uuid
 from collections.abc import Awaitable, Callable
+from typing import Literal
 
 from graphiti_core.driver.driver import GraphDriver
 
@@ -86,6 +87,25 @@ MATCH (l:EmbeddingWriterLease {group_id: $g}) WHERE l.until <= datetime() DELETE
 """
 
 
+def classify_migrating(
+    group_id: str, row, target: EmbedderIdentity, *, takeover: bool = False
+) -> Literal["resume", "retarget"]:
+    """What a group already `migrating` allows for `target`, or the refusal (E2, E13).
+
+    `row` carries lease_expired, owner, phase, lease_age, target_provider, target_model and
+    target_dimension. Shared by `acquire_migration` and the read-only `precheck`.
+    """
+    if not (row["lease_expired"] or takeover):
+        raise busy_refusal(group_id, row)
+    if row["target_model"] is not None and EmbedderIdentity(
+        row["target_provider"], row["target_model"], row["target_dimension"]
+    ).same_space(target):
+        return "resume"
+    if row["phase"] == "swap":
+        raise swap_in_progress(group_id, row)
+    return "retarget"
+
+
 async def _fenced_write(
     driver: GraphDriver,
     cypher: str,
@@ -125,18 +145,11 @@ async def acquire_migration(
         if after_lock:
             await after_lock()
         if row["status"] == "migrating":
-            if not (row["lease_expired"] or takeover):
-                raise busy_refusal(group_id, row)
-            same_target = row["target_model"] is not None and EmbedderIdentity(
-                row["target_provider"], row["target_model"], row["target_dimension"]
-            ).same_space(target)
-            if same_target:
+            if classify_migrating(group_id, row, target, takeover=takeover) == "resume":
                 migration_id = row["migration_id"]
                 started = await tx.run(
                     _RESUME, g=group_id, owner_id=owner_id, ms=lease_ms
                 )
-            elif row["phase"] == "swap":
-                raise swap_in_progress(group_id, row)
             else:
                 migration_id = uuid.uuid4().hex
                 started = await tx.run(

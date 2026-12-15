@@ -107,6 +107,14 @@ async def delete_group_records(driver: GraphDriver, group_id: str) -> None:
         )
 
 
+# The items a migration re-embeds: one definition for the re-embed loop, plan's counts and
+# sample, and the progress totals. Each is a MATCH ... WHERE, so callers may append AND/RETURN.
+SELECTABLE = {
+    "node": "MATCH (e:Entity {group_id: $g}) WHERE e.name IS NOT NULL AND e.name <> ''",
+    "edge": "MATCH ()-[r:RELATES_TO {group_id: $g}]->() "
+    "WHERE r.fact IS NOT NULL AND r.fact <> ''",
+}
+
 # Every lease comparison happens in Cypher against datetime() (N2); $now is a test override.
 _STATE_QUERY = """
 OPTIONAL MATCH (p:EmbeddingProfile {group_id: $g})
@@ -117,8 +125,8 @@ RETURN p.provider AS provider, p.model AS model, p.dimension AS dimension, p.sta
          AS has_vectors
 """
 
-_PROGRESS_QUERY = """
-MATCH (p:EmbeddingProfile {group_id: $g})
+_PROGRESS_QUERY = f"""
+MATCH (p:EmbeddingProfile {{group_id: $g}})
 RETURN p.migration_id AS migration_id, p.target_provider AS target_provider,
        p.target_model AS target_model, p.target_dimension AS target_dimension,
        p.phase AS phase, p.owner_id AS owner_id,
@@ -126,13 +134,11 @@ RETURN p.migration_id AS migration_id, p.target_provider AS target_provider,
        duration.inSeconds(
          coalesce(p.lease_renewed_at, p.migration_started_at), coalesce($now, datetime())
        ).milliseconds / 1000.0 AS lease_age_seconds,
-       COUNT { MATCH (e:Entity {group_id: $g}) WHERE e.name IS NOT NULL AND e.name <> '' }
-         AS entities_total,
-       COUNT { MATCH ()-[r:RELATES_TO {group_id: $g}]->() WHERE r.fact IS NOT NULL AND r.fact <> '' }
-         AS facts_total,
-       COUNT { MATCH (s:EmbeddingShadow {group_id: $g, kind: 'node', migration_id: p.migration_id}) }
+       COUNT {{ {SELECTABLE["node"]} }} AS entities_total,
+       COUNT {{ {SELECTABLE["edge"]} }} AS facts_total,
+       COUNT {{ MATCH (s:EmbeddingShadow {{group_id: $g, kind: 'node', migration_id: p.migration_id}}) }}
          AS node_shadows,
-       COUNT { MATCH (s:EmbeddingShadow {group_id: $g, kind: 'edge', migration_id: p.migration_id}) }
+       COUNT {{ MATCH (s:EmbeddingShadow {{group_id: $g, kind: 'edge', migration_id: p.migration_id}}) }}
          AS edge_shadows
 """
 
