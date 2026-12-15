@@ -111,6 +111,7 @@ def test_an_unexpected_failure_is_one_stderr_line_without_secrets_and_still_clos
 
     seen = capsys.readouterr()
     assert code == 1
+    assert seen.err.startswith("error: ")
     assert "db down" in seen.err
     assert len(seen.err.strip().splitlines()) == 1
     assert "Traceback" not in seen.err
@@ -135,6 +136,7 @@ def test_azure_without_a_dimension_exits_2_naming_the_provider_and_connects_to_n
 
     seen = capsys.readouterr()
     assert code == 2
+    assert seen.err.startswith("E17: ")
     assert "azure_openai" in seen.err
     assert "dimension" in seen.err
     assert len(seen.err.strip().splitlines()) == 1
@@ -171,6 +173,7 @@ def test_a_write_without_yes_is_refused_before_any_connection_is_opened(
 
     seen = capsys.readouterr()
     assert code == 2
+    assert seen.err.startswith("E14: ")
     assert "--yes" in seen.err
     for text in (seen.out, seen.err):
         assert NEO4J_PASSWORD not in text

@@ -205,7 +205,14 @@ async def precheck(
 
 
 class EmbedderFailed(Exception):
-    """E3 (the embedder raised) and E4 (a vector had the wrong length)."""
+    """E3 (the embedder raised or returned too few vectors) and E4 (a vector had the wrong length).
+
+    `code` says which, so callers never infer it from the message.
+    """
+
+    def __init__(self, message: str, code: str = "E3"):
+        super().__init__(message)
+        self.code = code
 
 
 class _Run:
@@ -258,7 +265,9 @@ class _Run:
         )
         return [dict(r) for r in records]
 
-    async def fail(self, message: str, cause: BaseException | None = None):
+    async def fail(
+        self, message: str, cause: BaseException | None = None, *, code: str = "E3"
+    ):
         logger.error(
             "embedding migration %s of group %s failed: %s",
             self.migration_id,
@@ -266,7 +275,7 @@ class _Run:
             message,
         )
         await self.fenced((_RECORD_ERROR, {"error": message}), renew=False)
-        raise EmbedderFailed(message) from cause
+        raise EmbedderFailed(message, code) from cause
 
 
 async def _reembed_kind(
@@ -296,7 +305,8 @@ async def _reembed_kind(
             if len(vector) != run.target.dimension:
                 await run.fail(
                     f"embedder returned a vector of length {len(vector)}, "
-                    f"expected {run.target.dimension}"
+                    f"expected {run.target.dimension}",
+                    code="E4",
                 )
         await run.fenced(
             (

@@ -145,9 +145,14 @@ async def test_stamp_dry_run_that_would_refuse_prints_the_statistics_and_exits_2
         runtime=runtime,
     )
 
-    out = capsys.readouterr().out
+    seen = capsys.readouterr()
+    out, err = seen.out, seen.err
     assert code == 2  # a refusal verdict is exit 2, after the statistics are printed
-    assert "E5b" in out
+    assert (
+        out.count("E5b:") == 1 and err.count("E5b:") == 1
+    )  # the code is never doubled
+    assert "E5b: E5b" not in out + err
+    assert err.startswith("E5b: ")
     assert "samples: 5" in out and "median: " in out
     minimum = float(out.split("min: ")[1].split()[0])
     assert minimum < 0.95  # the S7 calibration number: a foreign embedding is far below
@@ -174,7 +179,8 @@ async def test_a_refused_stamp_exits_2_and_leaves_the_group_unverified(
     )
 
     assert code == 2
-    assert "were not written by" in capsys.readouterr().err  # the engine's E5b text
+    err = capsys.readouterr().err
+    assert err.startswith("E5b: ") and "were not written by" in err
     assert (
         await get_group_status(neo4j_driver, profile_less, CONFIGURED)
     ).state == "unverified"
@@ -212,7 +218,8 @@ async def test_migrating_a_live_migration_exits_2_and_changes_nothing(
     code = await cli.run(["migrate", "--group", group_id, "--yes"], runtime=runtime)
 
     assert code == 2
-    assert "being migrated" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert err.startswith("E2: ") and "being migrated" in err
     assert await snapshot(neo4j_driver, group_id) == before
 
 
@@ -246,7 +253,8 @@ async def test_abort_with_no_migration_exits_2(mismatch, runtime, capsys):
     code = await cli.run(["abort", "--group", mismatch, "--yes"], runtime=runtime)
 
     assert code == 2
-    assert "nothing to abort" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert err.startswith("E7: ") and "nothing to abort" in err
 
 
 async def test_status_prints_the_header_then_the_group_and_its_state(

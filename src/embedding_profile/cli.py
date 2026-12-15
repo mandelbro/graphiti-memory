@@ -2,10 +2,12 @@
 
 Output: stdout opens with `embedder: <provider> <model>@<dim>` and `neo4j: <uri>` (userinfo
 stripped, never credentials), then one line per group saying what happened to it, refused groups
-included. A refusal or failure also goes to stderr as one `error: ...` line.
+included. A refusal or failure also goes to stderr as one line that starts with its error code
+(`E5b: stored vectors were not written by ...`), or with `error:` when it is unexpected.
+Usage errors keep argparse's own message and carry no code.
 
 Exit codes: 0 done or nothing to do; 2 refused with nothing written (usage, a write without
-`--yes`, E2, E5, E5b, E7, E8, E10, E13, E15, E17); 1 failed while running (E3, E12, E16 and
+`--yes` (E14), E2, E5, E5b, E7, E8, E10, E13, E15, E17); 1 failed while running (E3, E4, E12, E16 and
 anything unexpected). Usage errors exit before the header, since nothing is resolved yet.
 
 `--all` runs the groups one after another. A refused group is reported and the run continues; a
@@ -27,15 +29,20 @@ from dotenv import load_dotenv
 from graphiti_core.driver.neo4j_driver import Neo4jDriver
 
 from src.config.database_config import Neo4jConfig
-from src.config.embedder_config import GraphitiEmbedderConfig
+from src.config.embedder_config import (
+    GraphitiEmbedderConfig,
+    MissingEmbedderDimension,
+)
 from src.embedding_profile.abort import abort
 from src.embedding_profile.leases import (
     CommunityNodesPresent,
+    DrainTimeout,
     MigrationBusy,
     NothingToAbort,
+    Superseded,
     SwapInProgress,
 )
-from src.embedding_profile.migration import MigrationPlan, migrate, plan
+from src.embedding_profile.migration import EmbedderFailed, MigrationPlan, migrate, plan
 from src.embedding_profile.profile import (
     EmbedderIdentity,
     GroupStatus,
@@ -158,8 +165,45 @@ def _one_line(text: object) -> str:
     return " ".join(str(text).split())
 
 
-def _error(message: object) -> None:
-    print(f"error: {_one_line(message)}", file=sys.stderr)
+class _Refusal(Exception):
+    """A refusal whose text already starts with its code (a dry run's StampResult.refusal)."""
+
+
+_CODES: dict[type[Exception], str] = {
+    MigrationBusy: "E2",
+    SwapInProgress: "E13",
+    CommunityNodesPresent: "E15",
+    NothingToAbort: "E7",
+    IdentityConflict: "E8",
+    SizeContradiction: "E5",
+    SamplesMismatch: "E5b",
+    SizeQueryTimeout: "E10",
+    DrainTimeout: "E12",
+    Superseded: "E16",
+    MissingEmbedderDimension: "E17",
+}
+
+
+def _code_of(exc: Exception) -> str | None:
+    if isinstance(exc, EmbedderFailed):
+        return exc.code
+    return next((_CODES[c] for c in type(exc).__mro__ if c in _CODES), None)
+
+
+def _describe(exc: Exception) -> str:
+    """The one stderr line: `<code>: <engine message>`, or `error: ...` when unexpected."""
+    message = _one_line(exc)
+    if isinstance(exc, _Refusal):
+        return message
+    if code := _code_of(exc):
+        return f"{code}: {message}"
+    if type(exc).__module__.startswith("src."):
+        return f"error: {message}"
+    return f"error: {type(exc).__name__}: {message}"
+
+
+def _error(line: str) -> None:
+    print(line, file=sys.stderr)
 
 
 def _writes_without_yes(args: argparse.Namespace) -> bool:
@@ -171,12 +215,12 @@ def _writes_without_yes(args: argparse.Namespace) -> bool:
 
 
 def _exit_code(exc: Exception) -> int:
-    return 2 if isinstance(exc, _REFUSALS) else 1
+    refused = (*_REFUSALS, _Refusal, MissingEmbedderDimension)
+    return 2 if isinstance(exc, refused) else 1
 
 
 def _report(exc: Exception) -> int:
-    expected = isinstance(exc, _REFUSALS) or type(exc).__module__.startswith("src.")
-    _error(exc if expected else f"{type(exc).__name__}: {exc}")
+    _error(_describe(exc))
     return _exit_code(exc)
 
 
@@ -198,7 +242,7 @@ class _Tally:
 
     def refused(self, group: str, exc: Exception) -> None:
         _line(group, f"refused: {_one_line(exc)}")
-        _error(f"{group}: {_one_line(exc)}")
+        _error(_describe(exc))
         self.code = self.code or 2
 
     def failed(self, group: str, exc: Exception) -> int:
@@ -348,7 +392,7 @@ async def _stamp(args: argparse.Namespace, runtime: Runtime) -> int:
         if args.dry_run:
             _stamp_text(group, result)
         if result.refusal:
-            tally.refused(group, ValueError(result.refusal))
+            tally.refused(group, _Refusal(result.refusal))
         elif result.written:
             _line(group, f"stamped {identity}, now {result.status.state}")
     return tally.code
@@ -388,14 +432,16 @@ async def run(argv: Sequence[str] | None, *, runtime: Runtime | None = None) -> 
             runtime = build_runtime(connect=False)
         _print_header(runtime)
         if _writes_without_yes(args):
-            _error(f"{args.command} writes to the graph: pass --yes (or --dry-run)")
+            _error(
+                f"E14: {args.command} writes to the graph: pass --yes (or --dry-run)"
+            )
             return 2
         if owned and runtime.neo4j is not None:
             runtime = dataclasses.replace(runtime, driver=_connect(runtime.neo4j))
         return await _COMMANDS[args.command](args, runtime)
     except ValueError as exc:
-        if runtime is None:
-            _error(exc)
+        if runtime is None:  # the configuration did not load: E17, or another refusal
+            _error(_describe(exc))
             return 2
         return _report(exc)
     except Exception as exc:

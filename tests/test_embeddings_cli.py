@@ -84,24 +84,25 @@ USAGE_ERRORS = [
 ]
 
 EXIT_TABLE = [
-    ("migrate", MigrationBusy("group g is already being migrated"), 2),
-    ("migrate", SwapInProgress("group g is swapping"), 2),
-    ("migrate", CommunityNodesPresent("group g has 1 Community node(s)"), 2),
-    ("migrate", EmbedderFailed("embedder unreachable"), 1),
-    ("migrate", DrainTimeout("writers did not drain"), 1),
-    ("migrate", Superseded("migration m1 of group g was superseded (E16)"), 1),
-    ("stamp", MigrationBusy("group g is migrating; stamp refused"), 2),
-    ("stamp", IdentityConflict("E8 different identity"), 2),
-    ("stamp", SizeContradiction("E5 sizes disagree"), 2),
-    ("stamp", SamplesMismatch("E5b stored vectors were not written by x"), 2),
-    ("stamp", SizeQueryTimeout("E10 size query timed out"), 2),
-    ("abort", NothingToAbort("nothing to abort in group g"), 2),
-    ("abort", SwapInProgress("group g is swapping"), 2),
-    ("abort", MigrationBusy("group g is already being migrated"), 2),
-    ("migrate", RuntimeError("boom"), 1),
-    ("migrate", ConnectionError("unable to connect to the database"), 1),
-    ("stamp", ConnectionError("unable to connect to the database"), 1),
-    ("abort", ConnectionError("unable to connect to the database"), 1),
+    ("migrate", MigrationBusy("group g is already being migrated"), 2, "E2"),
+    ("migrate", SwapInProgress("group g is swapping"), 2, "E13"),
+    ("migrate", CommunityNodesPresent("group g has 1 Community node(s)"), 2, "E15"),
+    ("migrate", EmbedderFailed("embedder unreachable"), 1, "E3"),
+    ("migrate", EmbedderFailed("wrong vector length", code="E4"), 1, "E4"),
+    ("migrate", DrainTimeout("writers did not drain"), 1, "E12"),
+    ("migrate", Superseded("migration m1 of group g was superseded (E16)"), 1, "E16"),
+    ("stamp", MigrationBusy("group g is migrating; stamp refused"), 2, "E2"),
+    ("stamp", IdentityConflict("E8 different identity"), 2, "E8"),
+    ("stamp", SizeContradiction("E5 sizes disagree"), 2, "E5"),
+    ("stamp", SamplesMismatch("E5b stored vectors were not written by x"), 2, "E5b"),
+    ("stamp", SizeQueryTimeout("E10 size query timed out"), 2, "E10"),
+    ("abort", NothingToAbort("nothing to abort in group g"), 2, "E7"),
+    ("abort", SwapInProgress("group g is swapping"), 2, "E13"),
+    ("abort", MigrationBusy("group g is already being migrated"), 2, "E2"),
+    ("migrate", RuntimeError("boom"), 1, "error"),
+    ("migrate", ConnectionError("unable to connect to the database"), 1, "error"),
+    ("stamp", ConnectionError("unable to connect to the database"), 1, "error"),
+    ("abort", ConnectionError("unable to connect to the database"), 1, "error"),
 ]
 
 COMMANDS = {
@@ -140,6 +141,7 @@ def test_a_write_without_yes_prints_the_header_then_exits_2_and_touches_nothing(
     seen = capsys.readouterr()
     assert code == 2
     assert tuple(seen.out.splitlines()[:2]) == HEADER
+    assert seen.err.startswith("E14: ")
     assert "--yes" in seen.err
     runtime.driver.execute_query.assert_not_awaited()
     runtime.driver.transaction.assert_not_awaited()
@@ -170,12 +172,12 @@ def test_the_header_strips_the_uri_userinfo_and_no_secret_reaches_any_stream(cap
 
 
 @pytest.mark.parametrize(
-    ("command", "error", "code"),
+    ("command", "error", "code", "prefix"),
     EXIT_TABLE,
-    ids=[f"{c}-{type(e).__name__}-{x}" for c, e, x in EXIT_TABLE],
+    ids=[f"{c}-{type(e).__name__}-{p}" for c, e, x, p in EXIT_TABLE],
 )
-def test_each_failure_class_maps_to_its_exit_code_with_one_stderr_line_and_no_traceback(
-    engine, command, error, code, capsys
+def test_each_failure_class_maps_to_its_exit_code_and_error_code_with_one_stderr_line(
+    engine, command, error, code, prefix, capsys
 ):
     engine[command].side_effect = error
 
@@ -183,6 +185,7 @@ def test_each_failure_class_maps_to_its_exit_code_with_one_stderr_line_and_no_tr
 
     seen = capsys.readouterr()
     assert result == code
+    assert seen.err.startswith(f"{prefix}: ")  # its code, or `error:` when unexpected
     assert str(error) in seen.err  # the exception's own message, nothing invented
     assert len(seen.err.strip().splitlines()) == 1
     assert "Traceback" not in seen.err

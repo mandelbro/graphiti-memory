@@ -84,8 +84,13 @@ async def test_migrate_all_mixes_a_migrated_a_refused_a_matching_and_a_live_grou
 
     code = await cli.run(["migrate", "--all", "--yes"], runtime=runtime)
 
-    out = capsys.readouterr().out
+    seen = capsys.readouterr()
+    out = seen.out
     assert code == 2  # one group was refused
+    assert seen.err.startswith(
+        "E15: "
+    )  # the code first; the engine message names the group
+    assert refused in seen.err
     assert await state_of(neo4j_driver, migratable) == "match"
     assert {g: await snapshot(neo4j_driver, g) for g in untouched} == untouched
     assert all(group in out for group in ids)
