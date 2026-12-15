@@ -524,4 +524,5 @@ Lands last, after the guard exists, because it changes what an unconfigured inst
 
 **Revision 12 (2026-12-12, lead decision at the Batch 5b red gate):**
 - `acquire_migration` moves from `leases.py` to a new `src/embedding_profile/acquire.py`, a pure move to keep `leases.py` under the 400-line split point. Its signature and behaviour are unchanged.
+- `migrate` gains keyword-only test injection points: `before_batch(i)`, `before_swap_batch(i)`, `before_flip()`, `cache_window_seconds` (default 35) and `sleep` (default `asyncio.sleep`). They exist so tests can pause or clock the engine deterministically; the tool and CLI never pass them.
 - Build order only: the same-target resume of a stalled migration (keeping `migration_id` and `migration_started_at`) and the phase dispatch land in Batch 5b, because tests 22 and 23 need a rerun to resume. Takeover, retarget, the drain timeout (E12) and the owner check on the drain renewal stay in Batch 5c.
