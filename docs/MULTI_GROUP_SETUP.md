@@ -46,7 +46,6 @@ graphiti-mcp-marketing:
   container_name: graphiti-mcp-marketing
   environment:
     <<: *graphiti-base-env
-    GROUP_ID: marketing
     MCP_SERVER_PORT: 8050      # wrapper port
     MCP_INTERNAL_PORT: 8051    # server port the wrapper proxies to
     OAUTH_CLIENT_ID: graphiti-mcp-marketing
@@ -61,8 +60,8 @@ graphiti-mcp-marketing:
 
 Three things have to agree, or the group silently lands somewhere else:
 
-- **`--group-id` in `command`** is what selects the group. The server doesn't read the `GROUP_ID` environment variable; it's only a label. Without the flag the server writes to `default`.
-- **`MCP_SERVER_PORT` and `MCP_INTERNAL_PORT`** configure the wrapper. It reads them from the environment and ignores command-line flags, so the `--port 8020` in the example file's wrapper commands has no effect.
+- **`--group-id` in `command`** is what selects the group. The server has no group environment variable; without the flag it writes to `default`.
+- **`MCP_SERVER_PORT` and `MCP_INTERNAL_PORT`** configure the wrapper. It reads them from the environment and takes no command-line flags.
 - **`--port` on the memory server** must equal `MCP_INTERNAL_PORT`.
 
 Then give the group its own secret in `.env`:

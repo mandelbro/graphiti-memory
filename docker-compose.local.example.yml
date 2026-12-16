@@ -24,7 +24,9 @@ x-graphiti-base: &graphiti-base
     neo4j:
       condition: service_healthy
 
-# Common environment variables shared across all group instances
+# Common environment variables shared across all group instances.
+# The server reads its group from --group-id in each command, and the OAuth wrapper reads
+# MCP_SERVER_PORT / MCP_INTERNAL_PORT from the environment (it takes no flags).
 x-graphiti-env: &graphiti-base-env
   NEO4J_URI: ${NEO4J_URI:-bolt://neo4j:7687}
   NEO4J_USER: ${NEO4J_USER:-neo4j}
@@ -32,7 +34,7 @@ x-graphiti-env: &graphiti-base-env
   LLM_PROVIDER: ${LLM_PROVIDER:-}
   EMBEDDER_PROVIDER: ${EMBEDDER_PROVIDER:-}
   OLLAMA_BASE_URL: http://host.docker.internal:11434/v1
-  OLLAMA_LLM_MODEL: deepseek-r1:7b
+  OLLAMA_LLM_MODEL: ${OLLAMA_LLM_MODEL:-gemma4:12b}
   OLLAMA_EMBEDDING_MODEL: qwen3-embedding:0.6b
   OLLAMA_EMBEDDING_DIM: 1024
   LLM_MAX_TOKENS: 32768
@@ -76,13 +78,12 @@ services:
       retries: 5
       start_period: 30s
 
-  # Default/RepEngine group instance (ports 8020/8021)
+  # Default group instance (ports 8020/8021)
   graphiti-mcp-default:
     <<: *graphiti-base
     container_name: graphiti-mcp-default
     environment:
       <<: *graphiti-base-env
-      GROUP_ID: default
       MCP_SERVER_PORT: 8020
       MCP_INTERNAL_PORT: 8021
       OAUTH_CLIENT_ID: graphiti-mcp-default
@@ -92,7 +93,7 @@ services:
     ports:
       - "8020:8020" # OAuth wrapper port
       - "8021:8021" # Internal MCP port
-    command: ["sh", "-c", "uv run python src/graphiti_mcp_server.py --transport sse --port 8021 --group-id=default & uv run python src/oauth_wrapper.py --port 8020"]
+    command: ["sh", "-c", "uv run python src/graphiti_mcp_server.py --transport sse --port 8021 --group-id=default & uv run python src/oauth_wrapper.py"]
 
   # Designer group instance (ports 8030/8031)
   graphiti-mcp-designer:
@@ -100,7 +101,6 @@ services:
     container_name: graphiti-mcp-designer
     environment:
       <<: *graphiti-base-env
-      GROUP_ID: designer
       MCP_SERVER_PORT: 8030      # e.g., 8030
       MCP_INTERNAL_PORT: 8031    # e.g., 8031 (EXTERNAL_PORT + 1)
       OAUTH_CLIENT_ID: graphiti-mcp-designer
@@ -110,7 +110,7 @@ services:
     ports:
       - "8030:8030"   # OAuth wrapper port
       - "8031:8031"   # Internal MCP port
-    command: ["sh", "-c", "uv run python src/graphiti_mcp_server.py --transport sse --port 8031 --group-id=designer & uv run python src/oauth_wrapper.py --port 8030"]
+    command: ["sh", "-c", "uv run python src/graphiti_mcp_server.py --transport sse --port 8031 --group-id=designer & uv run python src/oauth_wrapper.py"]
 
   # Researcher group instance (ports 8040/8041)
   graphiti-mcp-researcher:
@@ -118,7 +118,6 @@ services:
     container_name: graphiti-mcp-researcher
     environment:
       <<: *graphiti-base-env
-      GROUP_ID: researcher
       MCP_SERVER_PORT: 8040      # e.g., 8040
       MCP_INTERNAL_PORT: 8041    # e.g., 8041 (EXTERNAL_PORT + 1)
       OAUTH_CLIENT_ID: graphiti-mcp-researcher
@@ -128,7 +127,7 @@ services:
     ports:
       - "8040:8040"   # OAuth wrapper port
       - "8041:8041"   # Internal MCP port
-    command: ["sh", "-c", "uv run python src/graphiti_mcp_server.py --transport sse --port 8041 --group-id=researcher & uv run python src/oauth_wrapper.py --port 8040"]
+    command: ["sh", "-c", "uv run python src/graphiti_mcp_server.py --transport sse --port 8041 --group-id=researcher & uv run python src/oauth_wrapper.py"]
 
 volumes:
   neo4j_data:

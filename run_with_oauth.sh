@@ -1,22 +1,20 @@
 #!/bin/bash
-# Run Graphiti MCP server with OAuth support
+# Run Graphiti Memory over SSE behind the OAuth wrapper that Claude Code expects.
+# Clients connect to the wrapper on MCP_SERVER_PORT; it proxies to the server on MCP_INTERNAL_PORT.
+set -euo pipefail
 
-# Set the internal MCP port (different from the public port)
+cd "$(dirname "$0")"
+
 export MCP_SERVER_PORT=${MCP_SERVER_PORT:-8020}
-
 export MCP_INTERNAL_PORT=${MCP_INTERNAL_PORT:-$((MCP_SERVER_PORT + 1))}
 
-# Start the MCP server in the background on the internal port
-echo "Starting MCP server on internal port $MCP_INTERNAL_PORT..."
-python src/graphiti_mcp_server.py --port $MCP_INTERNAL_PORT &
+echo "Starting the MCP server on internal port $MCP_INTERNAL_PORT..."
+uv run python src/graphiti_mcp_server.py --transport sse --port "$MCP_INTERNAL_PORT" "$@" &
 MCP_PID=$!
+trap 'kill "$MCP_PID" 2>/dev/null || true' EXIT
 
 # Give the MCP server time to start
 sleep 3
 
-# Start the OAuth wrapper on the public port
-echo "Starting OAuth wrapper on public port $MCP_SERVER_PORT..."
-python oauth_wrapper.py
-
-# Clean up - kill the MCP server when the wrapper exits
-kill $MCP_PID 2>/dev/null
+echo "Starting the OAuth wrapper on public port $MCP_SERVER_PORT..."
+uv run python src/oauth_wrapper.py

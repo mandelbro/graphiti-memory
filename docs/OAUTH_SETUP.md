@@ -46,7 +46,13 @@ docker compose up -d
 
 For one container per memory group, see [MULTI_GROUP_SETUP.md](MULTI_GROUP_SETUP.md).
 
-**By hand**, from a source checkout:
+**From a source checkout**, `run_with_oauth.sh` starts both, passing any extra flags to the server:
+
+```bash
+./run_with_oauth.sh --group-id my-project
+```
+
+Or by hand:
 
 ```bash
 export MCP_SERVER_PORT=8020 MCP_INTERNAL_PORT=8021
