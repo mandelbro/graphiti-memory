@@ -31,6 +31,17 @@ import yaml
 logger = logging.getLogger(__name__)
 
 
+# A source checkout reads config/ at the repo root. A wheel holds only src/, so the shared
+# YAML is copied into it at build time (pyproject.toml, force-include).
+REPO_CONFIG_DIR = Path(__file__).parent.parent / "config"
+PACKAGED_CONFIG_DIR = Path(__file__).parent / "_default_config"
+
+
+def default_config_dir(repo: Path, packaged: Path) -> Path:
+    """The repo's config dir when it exists, otherwise the packaged copy."""
+    return repo if repo.is_dir() else packaged
+
+
 class ConfigLoader:
     """
     Utility class for loading and merging configuration from multiple sources.
@@ -44,12 +55,11 @@ class ConfigLoader:
         Initialize the ConfigLoader.
 
         Args:
-            config_dir: Path to the configuration directory. Defaults to 'config/'
-                       relative to the current working directory.
+            config_dir: Path to the configuration directory. Defaults to the repo's
+                       config/, or to the copy packaged in the wheel when installed.
         """
         if config_dir is None:
-            # Default to config/ directory relative to this file's location
-            self.config_dir = Path(__file__).parent.parent / "config"
+            self.config_dir = default_config_dir(REPO_CONFIG_DIR, PACKAGED_CONFIG_DIR)
         else:
             self.config_dir = Path(config_dir)
 

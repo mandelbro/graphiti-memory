@@ -46,3 +46,14 @@ def connection_from_env(environ: Mapping[str, str]) -> Neo4jTestConnection | Non
         user=environ.get("NEO4J_TEST_USER", "neo4j"),
         password=environ.get("NEO4J_TEST_PASSWORD", ""),
     )
+
+
+def pipeline_connection(environ: Mapping[str, str]) -> Neo4jTestConnection | None:
+    """The graphiti pipeline suite's connection: None unless RUN_PIPELINE_TESTS is set.
+
+    That suite also needs Ollama and a slow model, so it stays opt-in. Once opted in it uses
+    the same NEO4J_TEST_* settings and live-database refusal as every other Neo4j test.
+    """
+    if not environ.get("RUN_PIPELINE_TESTS"):
+        return None
+    return connection_from_env(environ)

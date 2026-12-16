@@ -19,9 +19,7 @@ from src.models import ErrorResponse
 def setup_environment():
     """Set up environment variables for testing."""
     os.environ["USE_OLLAMA"] = "true"
-    os.environ["OLLAMA_BASE_URL"] = (
-        "https://admin_h4LRCjFgJoGKuBrj:gQoNCBMom6v6HHQ7aTVJCLXZxUEdWFt7@ollama.montesmakes.co/v1"
-    )
+    os.environ["OLLAMA_BASE_URL"] = "https://user:password@ollama.example.com/v1"
     os.environ["OLLAMA_LLM_MODEL"] = "deepseek-r1:7b"
     os.environ["OLLAMA_EMBEDDING_MODEL"] = "nomic-embed-text"
     os.environ["NEO4J_URI"] = "bolt://localhost:7687"

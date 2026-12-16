@@ -1,195 +1,87 @@
-# Contributing to Graphiti
+# Contributing to Graphiti Memory
 
-We're thrilled you're interested in contributing to Graphiti! As firm believers in the power of open source collaboration, we're committed to building not just a tool, but a vibrant community where developers of all experience levels can make meaningful contributions.
+Graphiti Memory is an MCP memory server for AI agents, built on [Graphiti](https://github.com/getzep/graphiti)'s temporal knowledge graph. This repo holds the server, its configuration and its embedding-migration tooling. Changes to the knowledge-graph engine itself (extraction, search, drivers) belong upstream in graphiti-core.
 
-When I first joined this project, I was overwhelmed trying to figure out where to start. Someone eventually pointed me to a random "good first issue," but I later discovered there were multiple ways I could have contributed that would have better matched my skills and interests.
+## Issues
 
-We've restructured our contribution paths to solve this problem:
+File bugs and feature requests in the [issue tracker](https://github.com/mandelbro/graphiti-memory/issues).
 
-# Four Ways to Get Involved
+For a **bug**, give enough to reproduce it:
 
-### Pick Up Existing Issues
+- what you ran: transport, `--group-id`, and the LLM and embedder providers and models;
+- what you expected and what happened, with the relevant log lines;
+- the Neo4j and Ollama versions, if they're involved.
 
-Our developers regularly tag issues with "help wanted" and "good first issue." These are pre-vetted tasks with clear scope and someone ready to help you if you get stuck.
+For a **feature**, describe the agent workflow you're trying to support and where the server gets in the way. That's more useful than a proposed API.
 
-### Create Your Own Tickets
-
-See something that needs fixing? Have an idea for an improvement? You don't need permission to identify problems. The people closest to the pain are often best positioned to describe the solution.
-
-For **feature requests**, tell us the story of what you're trying to accomplish. What are you working on? What's getting in your way? What would make your life easier? Submit these through our [GitHub issue tracker](https://github.com/mandelbro/graphiti-memory/issues) with a "Feature Request" label.
-
-For **bug reports**, we need enough context to reproduce the problem. Use the [GitHub issue tracker](https://github.com/mandelbro/graphiti-memory/issues) and include:
-
-- A clear title that summarizes the specific problem
-- What you were trying to do when you encountered the bug
-- What you expected to happen
-- What actually happened
-- A code sample or test case that demonstrates the issue
-
-### Share Your Use Cases
-
-Sometimes the most valuable contribution isn't code. If you're using our project in an interesting way, add it to the [examples](https://github.com/mandelbro/graphiti-memory/tree/main/examples) folder. This helps others discover new possibilities and counts as a meaningful contribution. We regularly feature compelling examples in our blog posts and videos - your work might be showcased to the broader community!
-
-### Help Others in Discord
-
-Join our [Discord server](https://discord.com/invite/W8Kw6bsgXQ) community and pitch in at the helpdesk. Answering questions and helping troubleshoot issues is an incredibly valuable contribution that benefits everyone. The knowledge you share today saves someone hours of frustration tomorrow.
-
-## What happens next?
-
-Once you've found an issue tagged with "good first issue" or "help wanted," or prepared an example to share, here's how to turn that into a contribution:
-
-1. Share your approach in the issue discussion or [Discord](https://discord.com/invite/W8Kw6bsgXQ) before diving deep into code. This helps ensure your solution adheres to the architecture of Graphiti from the start and saves you from potential rework.
-
-2. Fork the repo, make your changes in a branch, and submit a PR. We've included more detailed technical instructions below; be open to feedback during review.
+For anything larger than a small fix, open an issue before writing code, so the design gets settled before review.
 
 ## Setup
 
-1. Fork the repository on GitHub.
-2. Clone your fork locally:
-   ```
-   git clone https://github.com/mandelbro/graphiti-memory
-   cd graphiti
-   ```
-3. Set up your development environment:
+You need Python 3.10+ (tooling targets 3.13), [uv](https://docs.astral.sh/uv/getting-started/installation/) and [just](https://github.com/casey/just).
 
-   - Ensure you have Python 3.10+ installed.
-   - Install uv: https://docs.astral.sh/uv/getting-started/installation/
-   - Install project dependencies:
-     ```
-     make install
-     ```
-   - To run integration tests, set the appropriate environment variables
-
-     ```
-     export TEST_OPENAI_API_KEY=...
-     export TEST_OPENAI_MODEL=...
-     export TEST_ANTHROPIC_API_KEY=...
-
-     # For Neo4j
-     export TEST_URI=neo4j://...
-     export TEST_USER=...
-     export TEST_PASSWORD=...
-     ```
-
-## Making Changes
-
-1. Create a new branch for your changes:
-   ```
-   git checkout -b your-branch-name
-   ```
-2. Make your changes in the codebase.
-3. Write or update tests as necessary.
-4. Run the tests to ensure they pass:
-   ```
-   make test
-   ```
-5. Format your code:
-   ```
-   make format
-   ```
-6. Run linting checks:
-   ```
-   make lint
-   ```
-
-## Submitting Changes
-
-1. Commit your changes:
-   ```
-   git commit -m "Your detailed commit message"
-   ```
-2. Push to your fork:
-   ```
-   git push origin your-branch-name
-   ```
-3. Submit a pull request through the GitHub website to https://github.com/mandelbro/graphiti-memory.
-
-## Pull Request Guidelines
-
-- Provide a clear title and description of your changes.
-- Include any relevant issue numbers in the PR description.
-- Ensure all tests pass and there are no linting errors.
-- Update documentation if you're changing functionality.
-
-## Code Style and Quality
-
-We use several tools to maintain code quality:
-
-- Ruff for linting and formatting
-- Pyright for static type checking
-- Pytest for testing
-
-Before submitting a pull request, please run:
-
-```
-make check
+```bash
+git clone https://github.com/<your-fork>/graphiti-memory
+cd graphiti-memory
+just install-dev        # uv sync --extra dev
 ```
 
-This command will format your code, run linting checks, and execute tests.
+To run the server itself you also need Neo4j 5.26+ and Ollama with `gemma4:12b` and `qwen3-embedding:0.6b` pulled; the [README](README.md) covers that. The unit tests need neither.
 
-## Third-Party Integrations
+## Making changes
 
-When contributing integrations for third-party services (LLM providers, embedding services, databases, etc.), please follow these patterns:
+```bash
+git checkout -b your-branch-name
+just check              # fmt + lint + typecheck + test
+```
 
-### Optional Dependencies
+The individual steps are `just fmt`, `just lint` (ruff and pyright), `just typecheck` and `just test`. Arguments after `just test` go straight to pytest:
 
-All third-party integrations must be optional dependencies to keep the core library lightweight. Follow this pattern:
+```bash
+just test -k "embedding" -q
+just test-file tests/test_basic.py
+```
 
-1. **Add to `pyproject.toml`**: Define your dependency as an optional extra AND include it in the dev extra:
-   ```toml
-   [project.optional-dependencies]
-   your-service = ["your-package>=1.0.0"]
-   dev = [
-       # ... existing dev dependencies
-       "your-package>=1.0.0",  # Include all optional extras here
-       # ... other dependencies
-   ]
-   ```
+Every pytest run writes coverage reports (`htmlcov/`, `coverage.xml`); that comes from `addopts` in `pyproject.toml`. Async tests need no decorator (`asyncio_mode = "auto"`). Markers are strict, so use the declared ones: `unit`, `integration`, `e2e`, `performance`.
 
-2. **Use TYPE_CHECKING pattern**: In your integration module, import dependencies conditionally:
-   ```python
-   from typing import TYPE_CHECKING
+### Tests that need Neo4j or Ollama
 
-   if TYPE_CHECKING:
-       import your_package
-       from your_package import SomeType
-   else:
-       try:
-           import your_package
-           from your_package import SomeType
-       except ImportError:
-           raise ImportError(
-               'your-package is required for YourServiceClient. '
-               'Install it with: pip install graphiti-core[your-service]'
-           ) from None
-   ```
+No API keys are needed for any test. The services involved are:
 
-3. **Benefits of this pattern**:
-   - Fast startup times (no import overhead during type checking)
-   - Clear error messages with installation instructions
-   - Proper type hints for development
-   - Consistent user experience
+- **Neo4j-backed tests** (embedding state, migration, `clear_graph` and others) are skipped unless `NEO4J_TEST_URI` points at a disposable database. They rewrite vectors, so the harness refuses the default Bolt port 7687 and any URI that matches `NEO4J_URI`. Run a separate container on another port:
 
-4. **Do NOT**:
-   - Add optional imports to `__init__.py` files
-   - Use direct imports without error handling
-   - Include optional dependencies in the main `dependencies` list
+  ```bash
+  docker run -d --name neo4j-test -p 17687:7687 -e NEO4J_AUTH=neo4j/testpassword neo4j:5.26
+  export NEO4J_TEST_URI=bolt://localhost:17687
+  export NEO4J_TEST_USER=neo4j
+  export NEO4J_TEST_PASSWORD=testpassword
+  just test -m integration
+  ```
 
-### Integration Structure
+- **`tests/test_graphiti_pipeline_integration.py`** runs graphiti's whole ingestion pipeline against Ollama, which is slow, so it's opt-in: set `RUN_PIPELINE_TESTS=1` as well as the `NEO4J_TEST_*` variables above. It uses the same live-database refusal as the other Neo4j tests.
+- **The Ollama client integration tests** run whenever an Ollama answers at `OLLAMA_TEST_URL` (default `http://localhost:11434`). They skip the model-dependent test unless `OLLAMA_TEST_MODEL` (default `gemma4:12b`) is pulled.
 
-- Place LLM clients in `graphiti_core/llm_client/`
-- Place embedding clients in `graphiti_core/embedder/`
-- Place database drivers in `graphiti_core/driver/`
-- Follow existing naming conventions (e.g., `your_service_client.py`)
+## Where things live
 
-### Testing
+- **MCP tools:** `src/graphiti_mcp_server.py` registers each tool as a thin wrapper that delegates to `src/tools/*`. The signature and docstring appear in both places, so change them together.
+- **Providers:** provider selection, configuration and the OpenAI and Azure OpenAI client construction live in `src/config/*`. The YAML they read is in `config/` ([config/README.md](config/README.md)).
+- **Ollama:** `src/ollama_client.py` is the native Ollama LLM client. It calls `/api/chat` directly rather than going through the OpenAI-compatible endpoint.
+- **Embedding migration:** the `graphiti-memory-embeddings` CLI lives in `src/embedding_profile/`.
+- **Specs:** designs for larger features go in `docs/discovery/`. A change to specced behavior should update its spec.
 
-- Add comprehensive tests in the appropriate `tests/` subdirectory
-- Mark integration tests with `_int` suffix if they require external services
-- Include both unit tests and integration tests where applicable
+A new provider follows the same layout: its config and client construction go in `src/config/`, it gets a `config/providers/<name>.yml`, and its selection goes through `src/config/provider_selection.py`. Discuss it in an issue first.
 
-# Questions?
+Keep personal settings out of commits: `.env`, `docker-compose.local.yml` and `config/**/*.local.yml`.
 
-Stuck on a contribution or have a half-formed idea? Come say hello in our [Discord server](https://discord.com/invite/W8Kw6bsgXQ). Whether you're ready to contribute or just want to learn more, we're happy to have you! It's faster than GitHub issues and you'll find both maintainers and fellow contributors ready to help.
+## Pull requests
 
-Thank you for contributing to Graphiti!
+- Write commits in [Conventional Commits](https://www.conventionalcommits.org/) form, e.g. `fix(embedding): …`.
+- Add a test for every behavior change, and a failing test first for a bug fix.
+- Run `just check` before you push. CI runs `just lint typecheck test` and must pass.
+- Update the docs your change affects, including `cursor_rules.md` if you rename an MCP tool or change what it does.
+
+Open the pull request against `main` at https://github.com/mandelbro/graphiti-memory.
+
+## License
+
+By contributing, you agree that your contributions are licensed under the [Apache License 2.0](LICENSE).

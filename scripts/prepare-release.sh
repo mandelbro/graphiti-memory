@@ -31,7 +31,7 @@ print_error() {
 
 # Check if we're in the right directory
 if [[ ! -f "pyproject.toml" ]] || [[ ! -f "src/graphiti_mcp_server.py" ]]; then
-    print_error "This script must be run from the root of the montesmakes.graphiti-memory project"
+    print_error "This script must be run from the root of the sorenai.graphiti-memory project"
     exit 1
 fi
 

@@ -392,8 +392,8 @@ class TestGraphitiConfigComprehensive:
         config = GraphitiLLMConfig.from_env()
 
         # Should use defaults for empty/whitespace model names
-        assert config.model == "deepseek-r1:7b"  # DEFAULT_LLM_MODEL
-        assert config.small_model == "deepseek-r1:7b"  # SMALL_LLM_MODEL
+        assert config.model == "gpt-5-mini"  # DEFAULT_LLM_MODEL
+        assert config.small_model == "gpt-5-nano"  # SMALL_LLM_MODEL
 
     def test_graphiti_llm_config_ollama_cli_precedence(self):
         """Test CLI argument precedence for Ollama configuration."""

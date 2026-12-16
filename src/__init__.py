@@ -6,8 +6,8 @@ Graphiti's temporal knowledge graph capabilities to AI agents and assistants.
 """
 
 __version__ = "0.4.2"
-__author__ = "Made by Montes"
-__email__ = "chris@montesmakes.co"
+__author__ = "Sorenai.dev"
+__email__ = "info@sorenai.dev"
 
 from .graphiti_mcp_server import main
 

@@ -1,955 +1,336 @@
-# Graphiti MCP Server
+# Graphiti Memory
 
-Graphiti is a framework for building and querying temporally-aware knowledge graphs, specifically tailored for AI agents
-operating in dynamic environments. Unlike traditional retrieval-augmented generation (RAG) methods, Graphiti
-continuously integrates user interactions, structured and unstructured enterprise data, and external information into a
-coherent, queryable graph. The framework supports incremental data updates, efficient retrieval, and precise historical
-queries without requiring complete graph recomputation, making it suitable for developing interactive, context-aware AI
-applications.
+Long-term memory for AI agents. It runs entirely on your own machine.
 
-This is an experimental Model Context Protocol (MCP) server implementation for Graphiti. The MCP server exposes
-Graphiti's key functionality through the MCP protocol, allowing AI assistants to interact with Graphiti's knowledge
-graph capabilities.
+Graphiti Memory is an MCP server that gives agents like Claude Code, Claude Desktop and Cursor a memory that outlives the session. Agents write what they learn as episodes. A local LLM turns each episode into entities and facts, and stores them in a temporal knowledge graph in Neo4j. Later sessions search that graph before they start work, so your preferences, procedures and project decisions don't have to be explained twice.
+
+The graph engine is [Graphiti](https://github.com/getzep/graphiti) (`graphiti-core`). This project started as a fork of Graphiti's experimental MCP server and has since been rewritten into its own server: a native Ollama client, per-role providers, per-group write isolation, and embedder tracking with migration.
 
 [![CI](https://github.com/mandelbro/graphiti-memory/actions/workflows/ci.yml/badge.svg)](https://github.com/mandelbro/graphiti-memory/actions/workflows/ci.yml)
 
-## Features
+## Why use it
 
-The Graphiti MCP server exposes the following key high-level functions of Graphiti:
+**It runs locally by default.** Both the LLM and the embeddings go through [Ollama](https://ollama.com): `gemma4:12b` for extraction and `qwen3-embedding:0.6b` for search vectors. No API key, no per-token bill, and your memories never leave your machine. OpenAI and Azure OpenAI are there when you want them, and you can mix providers: extraction on OpenAI, embeddings on Ollama, or the other way round.
 
-- **Episode Management**: Add, retrieve, and delete episodes (text, messages, or JSON data)
-- **Entity Management**: Search and manage entity nodes and relationships in the knowledge graph
-- **Search Capabilities**: Search for facts (edges) and node summaries using semantic and hybrid search
-- **Group Management**: Organize and manage groups of related data with group_id filtering
-- **Graph Maintenance**: Clear the graph and rebuild indices
-- **Flexible Ollama Configuration**: Fully configurable LLM and embedding models via CLI arguments and environment variables
+**You can change embedding models without corrupting your memory.** Vectors from two embedding models can't be compared, even when they have the same number of dimensions, so swapping the model under an existing graph quietly ruins search and deduplication. Graphiti Memory records which embedder wrote each group. When the configured one doesn't match, it protects that group: search falls back to keyword matching and tells you why, and writes pause. One command re-embeds the group with the new model. See [Changing the embedding model](#changing-the-embedding-model).
 
-## Quick Start
+**Memory is temporal.** Graphiti keeps track of when facts became true and when they stopped being true. A fact that changes ("the API moved to v2") supersedes the old one instead of contradicting it.
 
-### 🚀 Install from PyPI (Recommended)
+**Groups keep memories apart.** Every memory belongs to a `group_id`, such as a project, a client or a role. Searches stay inside the groups you ask for, `clear_graph` deletes one group only, and writes to each group are processed one at a time so concurrent agents can't race each other.
 
-The fastest way to get started is using `uvx` to install and run from PyPI:
+## How it works
+
+1. An agent calls `add_memory` with an episode: some text, a chat transcript or a JSON document. The call returns immediately and the episode joins its group's queue.
+2. The server sends the episode to the LLM, which extracts entities ("Neo4j", "the deploy script") and the facts linking them ("the deploy script requires Neo4j 5.26").
+3. Entity names and facts are embedded and stored in Neo4j, merged with what the group already knows.
+4. `search_memory_facts` and `search_memory_nodes` run hybrid search, combining vector similarity with BM25 keyword matching.
+
+Ingestion is the slow part. Expect roughly 20 seconds per episode with `gemma4:12b` on an M4 Max. Agents don't wait for it, but a memory takes that long to become searchable.
+
+## Quick start
+
+You need Python 3.10+, [uv](https://docs.astral.sh/uv/getting-started/installation/), Docker (for Neo4j) and [Ollama](https://ollama.com) 0.40.21 or later.
+
+**1. Pull the models.**
 
 ```bash
-# Install and run with default settings
-uvx montesmakes.graphiti-memory
-
-# Run with custom configuration
-uvx montesmakes.graphiti-memory --transport stdio --group-id my-project
+ollama pull gemma4:12b
+ollama pull qwen3-embedding:0.6b
 ```
 
-📖 **For detailed uvx usage and configuration options, see [UVXUSAGE.md](UVXUSAGE.md)**
-
-### 🛠️ Development Installation
-
-For development or to run from source:
+**2. Get the code and start Neo4j.**
 
 ```bash
 git clone https://github.com/mandelbro/graphiti-memory.git
-cd graphiti/mcp_server
+cd graphiti-memory
+uv sync
+cp .env.example .env     # Docker Compose requires this file
+docker compose up neo4j -d
 ```
 
-Or with GitHub CLI:
-```bash
-gh repo clone mandelbro/graphiti-memory
-cd graphiti/mcp_server
-```
+Neo4j comes up on `bolt://localhost:7687` with the user `neo4j` and the password `demodemo`, unless you set `NEO4J_PASSWORD` in `.env`.
 
-### For Claude Desktop and other `stdio` only clients
+**3. Connect your client.** Add the server to your MCP client's config. Use absolute paths:
 
-1. Note the full path to this directory.
-
-```
-cd graphiti && pwd
-```
-
-2. Install the [Graphiti prerequisites](#prerequisites).
-
-3. Configure Claude, Cursor, or other MCP client to use [Graphiti with a `stdio` transport](#integrating-with-mcp-clients). See the client documentation on where to find their MCP configuration files.
-
-### For Cursor and other `sse`-enabled clients
-
-1. Change directory to the `mcp_server` directory
-
-`cd graphiti/mcp_server`
-
-2. Start the service using Docker Compose
-
-`docker compose up`
-
-3. Point your MCP client to `http://localhost:8020/sse`
-
-## Installation
-
-### Quick Start with uvx (Recommended)
-
-The fastest way to get started is using `uvx` to run the server directly:
-
-```bash
-# Install and run with default settings
-uvx montesmakes.graphiti-memory
-
-# Run with custom configuration
-uvx montesmakes.graphiti-memory --transport stdio --group-id my-project
-
-# For detailed uvx usage, see UVXUSAGE.md
-```
-
-### Prerequisites
-
-1. Ensure you have Python 3.10 or higher installed.
-2. A running Neo4j database (version 5.26 or later required)
-3. **Ollama** installed and running (default) OR OpenAI API key for LLM operations
-
-### Ollama Setup (Default)
-
-The server now defaults to using Ollama for LLM operations and embeddings. To set up Ollama:
-
-1. **Install Ollama**: Visit [https://ollama.ai](https://ollama.ai) for installation instructions
-2. **Start Ollama**: Run `ollama serve` to start the Ollama server
-3. **Pull required models**:
-   ```bash
-   ollama pull gemma4:12b         # LLM model
-   ollama pull qwen3-embedding:0.6b   # Embedding model (1024 dimensions)
-   ```
-
-The server will automatically connect to Ollama at `http://localhost:11434/v1` and use these models by default.
-
-> **Ollama version:** use Ollama 0.40.21 or later. Structured output on Apple-silicon (MLX) models needs the xgrammar runtime that earlier Homebrew builds shipped without; those builds return HTTP 501 "structured output is unavailable". See [Recommended models](#available-ollama-models).
-
-### OpenAI Setup (Alternative)
-
-If you prefer to use OpenAI instead of Ollama:
-
-1. Select OpenAI for each role: `LLM_PROVIDER=openai` and `EMBEDDER_PROVIDER=openai` (the two roles are independent; see [Provider selection](#provider-selection-per-role))
-2. Configure your OpenAI API key: `OPENAI_API_KEY=your_api_key_here`
-3. Optionally customize the models using `MODEL_NAME` and `SMALL_MODEL_NAME` environment variables
-
-### Docker Setup
-
-The project includes Docker Compose configuration for easy deployment. There are several ways to configure Ollama with Docker:
-
-#### Option 1: Use Host Ollama (Recommended)
-
-If you have Ollama running on your host machine:
-
-1. **Start Ollama on your host**:
-   ```bash
-   ollama serve
-   ```
-
-2. **Pull required models**:
-   ```bash
-   ollama pull gemma4:12b
-   ollama pull qwen3-embedding:0.6b
-   ```
-
-3. **Start the services**:
-   ```bash
-   docker compose up
-   ```
-
-The server will connect to your host Ollama instance using `host.docker.internal:11434`.
-
-**Note**: The Graphiti core library requires an `OPENAI_API_KEY` environment variable even when using Ollama (for the reranker component). The Docker configuration includes a dummy API key (`abc`) for this purpose.
-
-#### Option 2: Use Containerized Ollama
-
-The base `docker-compose.yml` does not include an Ollama service. To run Ollama in a container, add one yourself, for example in a `docker-compose.override.yml`:
-
-```yaml
-services:
-  ollama:
-    image: ollama/ollama:latest
-    ports:
-      - "11434:11434"
-    volumes:
-      - ollama_data:/root/.ollama
-  graphiti-mcp:
-    environment:
-      - OLLAMA_BASE_URL=http://ollama:11434/v1
-
-volumes:
-  ollama_data:
-```
-
-Then start the services and pull the models inside the container:
-
-```bash
-docker compose up -d
-docker compose exec ollama ollama pull gemma4:12b
-docker compose exec ollama ollama pull qwen3-embedding:0.6b
-```
-
-Containerized Ollama on macOS cannot use the GPU, so expect it to be much slower than Option 1.
-
-#### Option 3: Use OpenAI with Docker
-
-To use OpenAI instead of Ollama in Docker:
-
-1. **Create a `.env` file** with your OpenAI configuration:
-   ```bash
-   LLM_PROVIDER=openai
-   EMBEDDER_PROVIDER=openai
-   OPENAI_API_KEY=your_openai_api_key_here
-   MODEL_NAME=gpt-4o-mini
-   ```
-
-2. **Update docker-compose.yml** to use the `.env` file:
-   ```yaml
-   env_file:
-     - .env
-   ```
-
-3. **Start the services**:
-   ```bash
-   docker compose up
-   ```
-
-### Local Development Setup
-
-1. **Clone the repository**:
-   ```bash
-   git clone <repository-url>
-   cd mcp_server
-   ```
-
-2. **Install dependencies**:
-   ```bash
-   uv sync
-   ```
-
-3. **Set up environment variables** (optional):
-   ```bash
-   cp .env.example .env
-   # Edit .env with your configuration
-   ```
-
-4. **Start Neo4j** (if using Docker):
-   ```bash
-   docker compose up neo4j -d
-   ```
-
-5. **Run the server**:
-   ```bash
-   uv run src/graphiti_mcp_server.py --transport sse
-   ```
-
-## Configuration
-
-The server supports multiple configuration methods with the following precedence (highest to lowest):
-1. **CLI arguments** (highest priority)
-2. **Environment variables**
-3. **YAML configuration files**
-4. **Default values** (lowest priority)
-
-### Configuration Methods
-
-#### YAML Configuration Files (Recommended)
-
-For complex configurations, you can use YAML files in the `config/` directory:
-
-```yaml
-# config/providers/ollama.yml
-llm:
-  model: "gemma4:12b"
-  base_url: "http://localhost:11434/v1"
-  temperature: 0.1
-  max_tokens: 8192
-  request_timeout: 300     # Seconds per LLM call (covers cold model loads)
-  model_parameters:
-    num_ctx: 16384         # Context window size (GGUF models reject longer prompts)
-    num_predict: 8192      # Hard ceiling on output tokens per call
-    repeat_penalty: 1.1    # Penalty for repeating tokens
-    top_k: 40             # Limit token selection to top K
-    top_p: 0.9            # Cumulative probability cutoff
-```
-
-See the [config/README.md](config/README.md) for detailed information about YAML configuration.
-
-#### Environment Variables
-
-The server uses the following environment variables:
-
-- `NEO4J_URI`: URI for the Neo4j database (default: `bolt://localhost:7687`). Use `bolt://neo4j:7687` only inside Docker Compose, where `neo4j` is the service name; a server running on your host must use `bolt://localhost:7687`, even if your `.env` was written for Docker.
-- `NEO4J_USER`: Neo4j username (default: `neo4j`)
-- `NEO4J_PASSWORD`: Neo4j password (default: `demodemo`)
-
-### LLM Configuration
-
-The server now defaults to using **Ollama** for LLM operations and embeddings. You can configure it using these environment variables:
-
-#### Provider selection (per role)
-
-The LLM (entity and fact extraction) and the embedder (search vectors) pick their provider independently. For example, run extraction on OpenAI and embeddings on local Ollama.
-
-Precedence per role, highest first:
-
-1. CLI flag (`--llm-provider`, `--embedder-provider`)
-2. Env var (`LLM_PROVIDER`, `EMBEDDER_PROVIDER`; an empty value counts as unset)
-3. `config/models.local.yml`, then `config/models.yml` (`llm.provider` / `embedder.provider`). The committed `models.yml` sets nothing; put your choice in the gitignored `models.local.yml`.
-4. The deprecated `USE_OLLAMA` / `--use-ollama` alias (logs one deprecation warning). `true` selects `ollama`; any other value selects `azure_openai` when that role's Azure endpoint is set, otherwise `openai`.
-5. Default: `ollama`
-
-```yaml
-# config/models.local.yml
-llm:
-  provider: openai
-embedder:
-  provider: ollama
-```
-
-Each provider's settings stay in `config/providers/<provider>.yml` (`llm:` and `embedder:` sections), with `*.local.yml` overrides.
-
-- **`base_url`** (`openai` roles): set a gateway in the provider YAML. `OPENAI_BASE_URL` still wins when both are set (a conflict is logged), and the resolved URL is logged at startup (never the key).
-- **`dimension`** (embedder): truncates vectors to that size. For `openai`, unset means `EMBEDDING_DIM`, else 1024 (the previous behavior). For `ollama`, `OLLAMA_EMBEDDING_DIM` and `--ollama-embedding-dim` still win over YAML (default 1024, for `qwen3-embedding:0.6b`). **An explicit dimension is now required for `azure_openai`**: leaving `embedder.dimension` unset fails at startup (E17), because the model's native length is not known without an embed call. Set it in `config/providers/azure_openai.local.yml` (1536 for `text-embedding-3-small`, 3072 for `text-embedding-3-large`). **Do not switch the embedder (provider, model or dimension) on a group that already has vectors without migrating it**; vectors from different embedders are not comparable, and a matching dimension does not make them compatible. See [Embedding migration](#embedding-migration).
-- **`ca_bundle`** (`openai` and `azure_openai` roles): path to a PEM file or CA directory for a gateway behind a corporate CA. Use an **absolute path**: relative paths resolve against the process working directory (`/app` in Docker). Verification is never disabled. `ca_bundle` on an `ollama` role is an error.
-- **Credentials are checked at startup:** an `openai` role needs a real `OPENAI_API_KEY` (the Docker placeholder `abc` is rejected), and an `azure_openai` role needs its endpoint, deployment name, and an API key or managed identity.
-- **Docker:** `config/` is baked into the image, so editing `models.local.yml` or a provider `*.local.yml` needs a rebuild (`docker compose -f docker-compose.local.yml build graphiti-mcp-<group>`; `just start` does not rebuild). Env vars set via `.env` do not.
-- **Personal `docker-compose.local.yml`:** replace `USE_OLLAMA: ${USE_OLLAMA:-true}` with `LLM_PROVIDER: ${LLM_PROVIDER:-}` and `EMBEDDER_PROVIDER: ${EMBEDDER_PROVIDER:-}` (see `docker-compose.local.example.yml`). The old line keeps working through the alias, with one deprecation warning per container.
-
-#### Ollama Configuration (Default)
-- `LLM_PROVIDER` / `EMBEDDER_PROVIDER`: provider per role, one of `ollama` (default), `openai`, `azure_openai`. See [Provider selection](#provider-selection-per-role). `USE_OLLAMA` is deprecated.
-- `OLLAMA_BASE_URL`: Ollama base URL (default: `http://localhost:11434/v1`)
-- `OLLAMA_LLM_MODEL`: Ollama LLM model name (default: `gemma4:12b`)
-- `OLLAMA_EMBEDDING_MODEL`: Ollama embedding model name (default: `qwen3-embedding:0.6b`)
-- `OLLAMA_EMBEDDING_DIM`: Ollama embedding dimension (default: `1024`)
-- `LLM_MAX_TOKENS`: Maximum tokens for LLM responses (default: `8192`)
-
-**Ollama Model Parameters:** You can now configure Ollama-specific model parameters like `num_ctx`, `top_p`, `repeat_penalty`, etc. using YAML configuration files. This provides fine-grained control over model behavior that wasn't previously available through environment variables alone.
-
-#### OpenAI Configuration (Alternative)
-To use OpenAI for a role, set that role's provider to `openai` (`LLM_PROVIDER=openai` and/or `EMBEDDER_PROVIDER=openai`) and configure:
-- `OPENAI_API_KEY`: OpenAI API key (required for LLM operations)
-- `OPENAI_BASE_URL`: Optional base URL for OpenAI API (overrides a YAML `base_url`)
-- `MODEL_NAME`: OpenAI model name to use for LLM operations (default: `gpt-4.1-mini`)
-- `SMALL_MODEL_NAME`: OpenAI model name to use for smaller LLM operations (default: `gpt-4.1-nano`)
-- `LLM_TEMPERATURE`: Temperature for LLM responses (0.0-2.0)
-- `LLM_MAX_TOKENS`: Maximum tokens for LLM responses (default: `8192`)
-
-#### Azure OpenAI Configuration (Alternative)
-To use Azure OpenAI for a role, set that role's provider to `azure_openai` and configure:
-- `AZURE_OPENAI_ENDPOINT`: Azure OpenAI LLM endpoint URL
-- `AZURE_OPENAI_DEPLOYMENT_NAME`: Azure OpenAI LLM deployment name
-- `AZURE_OPENAI_API_VERSION`: Azure OpenAI LLM API version
-- `AZURE_OPENAI_EMBEDDING_API_KEY`: Azure OpenAI Embedding deployment key (if different from `OPENAI_API_KEY`)
-- `AZURE_OPENAI_EMBEDDING_ENDPOINT`: Azure OpenAI Embedding endpoint URL
-- `AZURE_OPENAI_EMBEDDING_DEPLOYMENT_NAME`: Azure OpenAI embedding deployment name
-- `AZURE_OPENAI_EMBEDDING_API_VERSION`: Azure OpenAI API version
-- `AZURE_OPENAI_USE_MANAGED_IDENTITY`: Use Azure Managed Identities for authentication
-- `LLM_MAX_TOKENS`: Maximum tokens for LLM responses (default: `8192`)
-
-#### General Configuration
-- `SEMAPHORE_LIMIT`: Episode processing concurrency. See [Concurrency and LLM Provider 429 Rate Limit Errors](#concurrency-and-llm-provider-429-rate-limit-errors)
-- `MCP_SERVER_PORT`: Port for the MCP server when using SSE transport (default: 8020)
-
-You can set these variables in a `.env` file in the project directory. A sample configuration file (`sample_env.txt`) is provided with all available options and their default values.
-
-## Running the Server
-
-To run the Graphiti MCP server directly using `uv`:
-
-```bash
-uv run src/graphiti_mcp_server.py
-```
-
-With options:
-
-```bash
-uv run src/graphiti_mcp_server.py --model gpt-4.1-mini --transport sse
-```
-
-Available arguments:
-
-- `--model`: Overrides the `MODEL_NAME` environment variable (only when not using Ollama).
-- `--small-model`: Overrides the `SMALL_MODEL_NAME` environment variable (only when not using Ollama).
-- `--temperature`: Overrides the `LLM_TEMPERATURE` environment variable.
-- `--max-tokens`: Overrides the `LLM_MAX_TOKENS` environment variable.
-- `--transport`: Choose the transport method (sse or stdio, default: sse)
-- `--port`: Port to bind the MCP server to (default: 8020)
-- `--group-id`: Set a namespace for the graph (optional). If not provided, defaults to "default".
-- `--destroy-graph`: If set, destroys all Graphiti graphs on startup.
-- `--use-custom-entities`: Enable entity extraction using the predefined ENTITY_TYPES
-
-#### Ollama Configuration Arguments
-- `--llm-provider {ollama,openai,azure_openai}` / `--embedder-provider {ollama,openai,azure_openai}`: provider per role
-- `--use-ollama`: **Deprecated** alias; `true` selects Ollama for both roles, any other value selects OpenAI (or Azure when an Azure endpoint is set)
-- `--ollama-base-url`: Ollama base URL (default: http://localhost:11434/v1)
-- `--ollama-llm-model`: Ollama LLM model name (default: gemma4:12b)
-- `--ollama-embedding-model`: Ollama embedding model name (default: qwen3-embedding:0.6b)
-- `--ollama-embedding-dim`: Ollama embedding dimension (default: 1024)
-
-> The `graphiti-memory-embeddings` CLI cannot see these `--ollama-embedding-*` flags. Configure the embedder with the provider YAML or the `OLLAMA_EMBEDDING_*` environment variables, so the server and the CLI resolve the same one.
-
-### Ollama Configuration Examples
-
-The Graphiti MCP server provides flexible configuration options for Ollama models. Here are some common use cases:
-
-#### Basic Configuration Examples
-
-**Use default models:**
-```bash
-# With default .env configuration
-uv run src/graphiti_mcp_server.py
-
-# Or explicitly set in .env file:
-# LLM_PROVIDER=ollama
-# EMBEDDER_PROVIDER=ollama
-# OLLAMA_LLM_MODEL=gemma4:12b
-# OLLAMA_EMBEDDING_MODEL=qwen3-embedding:0.6b
-```
-
-**Use a different LLM model:**
-```bash
-uv run src/graphiti_mcp_server.py --ollama-llm-model llama3.2:3b
-```
-
-**Use a different embedding model with custom dimension:**
-```bash
-uv run src/graphiti_mcp_server.py --ollama-embedding-model all-minilm-l6-v2 --ollama-embedding-dim 384
-```
-
-**Use custom max tokens for larger responses:**
-```bash
-uv run src/graphiti_mcp_server.py --max-tokens 32768
-```
-
-**Connect to a remote Ollama server:**
-```bash
-uv run src/graphiti_mcp_server.py --ollama-base-url http://remote-server:11434/v1 --ollama-llm-model llama3.2:8b
-```
-
-#### Environment Variable Configuration
-
-You can also configure Ollama models using environment variables in a `.env` file:
-
-```bash
-# Create or edit .env file
-nano .env
-```
-
-Add the following variables to your `.env` file:
-
-```env
-# Ollama Configuration
-OLLAMA_LLM_MODEL=mistral:7b
-OLLAMA_EMBEDDING_MODEL=all-minilm-l6-v2
-OLLAMA_EMBEDDING_DIM=384
-LLM_TEMPERATURE=0.1
-LLM_MAX_TOKENS=32768
-```
-
-Then run the server:
-
-```bash
-uv run src/graphiti_mcp_server.py
-```
-
-#### Configuration Priority
-
-The configuration system follows this priority order (highest to lowest):
-
-1. **CLI arguments** - Override all other settings
-2. **Environment variables** - Provide defaults that can be overridden by CLI
-3. **Default values** - Built-in defaults for all settings
-
-#### Available Ollama Models
-
-**Recommended LLM models** (tested end to end with graphiti's ingestion pipeline):
-- `gemma4:12b` (default) - About 20s per episode on an M4 Max; correct entities, occasionally merges or duplicates facts
-- `qwen3.8:27b` - About 40s per episode; more atomic facts and cleaner entity names; needs about 18 GB
-
-The client sends `think: false`, but thinking-only model variants ignore it and spend their output budget reasoning. The client rejects those with `OllamaThinkingOnlyModelError`; use an instruct tag instead (for example `qwen3-vl:8b-instruct` rather than the bare `qwen3-vl:8b`). Reasoning models such as `deepseek-r1` are not recommended.
-
-If an MLX model stalls emitting whitespace until it hits the output cap (Ollama issue #18567), the client raises `OllamaOutputTruncatedError`; switch to the model's GGUF tag (for example `qwen3.8:27b-q4_K_M`).
-
-**Common Embedding Models:**
-- `qwen3-embedding:0.6b` (default, 1024 dimensions) - High-quality multilingual embeddings
-- `nomic-embed-text` (768 dimensions) - The previous default; groups embedded with it need `graphiti-memory-embeddings migrate`
-- `nomic-embed-text-v2` - Improved version of `nomic-embed-text`
-- `all-minilm-l6-v2` - Fast, efficient embeddings
-- `all-MiniLM-L6-v2` - Alternative spelling for the same model
-- `text-embedding-ada-002` - OpenAI-compatible embeddings
-
-#### Performance Considerations
-
-- **Smaller models** (3B parameters) are faster but may have lower quality
-- **Larger models** (7B+ parameters) provide better quality but require more resources
-- **Embedding dimensions** affect both performance and storage requirements
-- **Remote Ollama servers** can be used for distributed deployments
-
-### Concurrency and LLM Provider 429 Rate Limit Errors
-
-Graphiti's ingestion pipelines are designed for high concurrency, controlled by the `SEMAPHORE_LIMIT` environment variable.
-By default, `SEMAPHORE_LIMIT` is set to `10` concurrent operations to help prevent `429` rate limit errors from your LLM provider. If you encounter such errors, try lowering this value.
-
-If your LLM provider allows higher throughput, you can increase `SEMAPHORE_LIMIT` to boost episode ingestion performance.
-
-### Docker Deployment
-
-The Graphiti MCP server can be deployed using Docker. The Dockerfile uses `uv` for package management, ensuring
-consistent dependency installation.
-
-#### Environment Configuration
-
-Before running the Docker Compose setup, you need to configure the environment variables. You have two options:
-
-1. **Using a .env file** (recommended):
-
-   - Copy the provided `.env.example` file to create a `.env` file:
-     ```bash
-     cp .env.example .env
-     ```
-   - Edit the `.env` file to set your OpenAI API key and other configuration options:
-     ```
-     # Required for LLM operations
-     OPENAI_API_KEY=your_openai_api_key_here
-     MODEL_NAME=gpt-4.1-mini
-     # Optional: OPENAI_BASE_URL only needed for non-standard OpenAI endpoints
-     # OPENAI_BASE_URL=https://api.openai.com/v1
-     ```
-   - The Docker Compose setup is configured to use this file if it exists (it's optional)
-
-2. **Using environment variables directly**:
-   - You can also set the environment variables when running the Docker Compose command:
-     ```bash
-     OPENAI_API_KEY=your_key MODEL_NAME=gpt-4.1-mini docker compose up
-     ```
-
-#### Neo4j Configuration
-
-The Docker Compose setup includes a Neo4j container with the following default configuration:
-
-- Username: `neo4j`
-- Password: `demodemo`
-- URI: `bolt://neo4j:7687` (from within the Docker network)
-- Memory settings optimized for development use
-
-#### Running with Docker Compose
-
-A Graphiti MCP container is available at: `zepai/knowledge-graph-mcp`. The latest build of this container is used by the Compose setup below.
-
-Start the services using Docker Compose:
-
-```bash
-docker compose up
-```
-
-Or if you're using an older version of Docker Compose:
-
-```bash
-docker-compose up
-```
-
-This will start both the Neo4j database and the Graphiti MCP server. The Docker setup:
-
-- Uses `uv` for package management and running the server
-- Installs dependencies from the `pyproject.toml` file
-- Connects to the Neo4j container using the environment variables
-- Exposes the server on port 8020 for HTTP-based SSE transport
-- Includes a healthcheck for Neo4j to ensure it's fully operational before starting the MCP server
-
-## Integrating with MCP Clients
-
-### Configuration
-
-To use the Graphiti MCP server with an MCP-compatible client, configure it to connect to the server:
-
-> [!IMPORTANT]
-> You will need the Python package manager, `uv` installed. Please refer to the [`uv` install instructions](https://docs.astral.sh/uv/getting-started/installation/).
->
-> Ensure that you set the full path to the `uv` binary and your Graphiti project folder.
-
-#### Using Ollama (Default)
-
-**Basic Ollama configuration:**
 ```json
 {
   "mcpServers": {
     "graphiti-memory": {
       "transport": "stdio",
-      "command": "/Users/<user>/.local/bin/uv",
+      "command": "/Users/<you>/.local/bin/uv",
       "args": [
         "run",
-        "--isolated",
         "--directory",
-        "/Users/<user>/dev/graphiti-memory",
-        "--project",
-        ".",
-        "src/graphiti_mcp_server.py",
-        "--transport",
-        "stdio"
-      ],
-      "env": {
-        "NEO4J_URI": "bolt://localhost:7687",
-        "NEO4J_USER": "neo4j",
-        "NEO4J_PASSWORD": "password"
-      }
-    }
-  }
-}
-```
-
-**Custom Ollama models via CLI arguments:**
-```json
-{
-  "mcpServers": {
-    "graphiti-memory": {
-      "transport": "stdio",
-      "command": "/Users/<user>/.local/bin/uv",
-      "args": [
-        "run",
-        "--isolated",
-        "--directory",
-        "/Users/<user>/dev/graphiti-memory",
-        "--project",
-        ".",
+        "/Users/<you>/dev/graphiti-memory",
         "src/graphiti_mcp_server.py",
         "--transport",
         "stdio",
-        "--ollama-llm-model",
-        "llama3.2:3b",
-        "--ollama-embedding-model",
-        "all-minilm-l6-v2",
-        "--ollama-embedding-dim",
-        "384"
+        "--group-id",
+        "my-project"
       ],
       "env": {
         "NEO4J_URI": "bolt://localhost:7687",
         "NEO4J_USER": "neo4j",
-        "NEO4J_PASSWORD": "password"
+        "NEO4J_PASSWORD": "demodemo"
       }
     }
   }
 }
 ```
 
-**Custom Ollama models via environment variables:**
-```json
-{
-  "mcpServers": {
-    "graphiti-memory": {
-      "transport": "stdio",
-      "command": "/Users/<user>/.local/bin/uv",
-      "args": [
-        "run",
-        "--isolated",
-        "--directory",
-        "/Users/<user>/dev/graphiti-memory",
-        "--project",
-        ".",
-        "src/graphiti_mcp_server.py",
-        "--transport",
-        "stdio"
-      ],
-      "env": {
-        "NEO4J_URI": "bolt://localhost:7687",
-        "NEO4J_USER": "neo4j",
-        "NEO4J_PASSWORD": "password",
-        "OLLAMA_LLM_MODEL": "mistral:7b",
-        "OLLAMA_EMBEDDING_MODEL": "nomic-embed-text-v2",
-        "OLLAMA_EMBEDDING_DIM": "768",
-        "LLM_TEMPERATURE": "0.1",
-        "LLM_MAX_TOKENS": "32768"
-      }
-    }
-  }
-}
+**4. Tell your agent how to use it.** The server's tools do nothing until the agent calls them. Copy [cursor_rules.md](cursor_rules.md) into your agent's instructions (`CLAUDE.md`, Cursor's User Rules or similar). It tells the agent to search memory before starting a task and to save preferences, procedures and requirements as it learns them.
+
+### Running from PyPI
+
+The server is also published as [`sorenai.graphiti-memory`](https://pypi.org/project/sorenai.graphiti-memory/):
+
+```bash
+uvx sorenai.graphiti-memory --transport stdio --group-id my-project
 ```
 
-#### Using OpenAI (Alternative)
+The package carries the shared provider YAML, so it starts from the same defaults as a checkout. Your own `*.local.yml` overrides and the `just` recipes, including the migration CLI, need the checkout; under uvx, override with environment variables and flags. See [docs/UVXUSAGE.md](docs/UVXUSAGE.md) for the uvx details.
+
+## Connecting clients
+
+The server speaks two MCP transports. `stdio` runs one server process per client session and suits Claude Desktop and Claude Code. `sse` runs a long-lived HTTP server at `http://localhost:8020/sse`, which several clients can share.
+
+**Claude Code, Claude Desktop and other stdio clients:** use the JSON from the [quick start](#quick-start).
+
+**Cursor and other SSE clients:** start the server, then point the client at the URL:
+
+```bash
+uv run src/graphiti_mcp_server.py --transport sse --group-id my-project
+```
 
 ```json
 {
   "mcpServers": {
-    "graphiti-memory": {
-      "transport": "stdio",
-      "command": "/Users/<user>/.local/bin/uv",
-      "args": [
-        "run",
-        "--isolated",
-        "--directory",
-        "/Users/<user>/dev/graphiti-memory",
-        "--project",
-        ".",
-        "src/graphiti_mcp_server.py",
-        "--transport",
-        "stdio"
-      ],
-      "env": {
-        "NEO4J_URI": "bolt://localhost:7687",
-        "NEO4J_USER": "neo4j",
-        "NEO4J_PASSWORD": "password",
-        "LLM_PROVIDER": "openai",
-        "EMBEDDER_PROVIDER": "openai",
-        "OPENAI_API_KEY": "sk-XXXXXXXX",
-        "MODEL_NAME": "gpt-4.1-mini"
-      }
-    }
+    "graphiti-memory": { "url": "http://localhost:8020/sse" }
   }
 }
 ```
 
-For SSE transport (HTTP-based), you can use this configuration:
+**Claude Code over SSE (Docker):** Claude Code expects SSE servers to support OAuth discovery. The Docker setup runs the MCP server behind a small OAuth wrapper (`src/oauth_wrapper.py`) that provides those endpoints, so Claude Code connects to `http://localhost:8020/sse` directly. See [docs/OAUTH_SETUP.md](docs/OAUTH_SETUP.md).
+
+**Claude Desktop over SSE:** Claude Desktop only speaks stdio, so bridge it with [`mcp-remote`](https://www.npmjs.com/package/mcp-remote):
 
 ```json
 {
   "mcpServers": {
     "graphiti-memory": {
-      "transport": "sse",
-      "url": "http://localhost:8020/sse"
+      "command": "npx",
+      "args": ["mcp-remote", "http://localhost:8020/sse"]
     }
   }
 }
 ```
 
-## Available Tools
+## Tools
 
-The Graphiti MCP server exposes the following tools:
+| Tool | What it does |
+|---|---|
+| `add_memory` | Queue an episode (`source` is `text`, `message` or `json`) for extraction into the group's graph. Returns at once. |
+| `search_memory_nodes` | Search entity summaries. Filter by entity type, or center the search on a node. |
+| `search_memory_facts` | Search facts, the relationships between entities. |
+| `get_episodes` | List a group's most recent episodes. |
+| `get_entity_edge` | Fetch one fact by UUID. |
+| `delete_episode` / `delete_entity_edge` | Delete one episode or fact. |
+| `clear_graph` | Delete everything in one group (the server's group unless you name another). Other groups are never touched. |
+| `migrate_embeddings` | Re-embed a group with the configured embedder. `confirm=False` shows the plan; `confirm=True` asks you to approve it first. |
 
-- `add_episode`: Add an episode to the knowledge graph (supports text, JSON, and message formats)
-- `search_nodes`: Search the knowledge graph for relevant node summaries
-- `search_facts`: Search the knowledge graph for relevant facts (edges between entities)
-- `delete_entity_edge`: Delete an entity edge from the knowledge graph
-- `delete_episode`: Delete an episode from the knowledge graph
-- `get_entity_edge`: Get an entity edge by its UUID
-- `get_episodes`: Get the most recent episodes for a specific group
-- `clear_graph`: Delete all data for one `group_id` (defaults to the server's group); other groups are never touched
-- `migrate_embeddings`: Re-embed one group with the configured embedder; `confirm=False` returns the plan, `confirm=True` asks the user to approve first
-- `get_status`: Get the status of the Graphiti MCP server and Neo4j connection and the embedder state of each group
+The server also exposes a status resource, `http://graphiti/status`. It reports the Neo4j connection and each group's embedder state.
 
-## Working with JSON Data
+JSON episodes work well for structured data. The LLM extracts entities and facts from the document's structure:
 
-The Graphiti MCP server can process structured JSON data through the `add_episode` tool with `source="json"`. This
-allows you to automatically extract entities and relationships from structured data:
-
-```
-
-add_episode(
-name="Customer Profile",
-episode_body="{\"company\": {\"name\": \"Acme Technologies\"}, \"products\": [{\"id\": \"P001\", \"name\": \"CloudSync\"}, {\"id\": \"P002\", \"name\": \"DataMiner\"}]}",
-source="json",
-source_description="CRM data"
+```python
+add_memory(
+    name="Customer profile",
+    episode_body='{"company": {"name": "Acme Technologies"}, "products": [{"id": "P001", "name": "CloudSync"}]}',
+    source="json",
+    source_description="CRM export",
 )
-
 ```
 
-## Integrating with the Cursor IDE
+Start the server with `--use-custom-entities` to extract three extra entity types built for agent memory: `Preference`, `Procedure` and `Requirement`.
 
-To integrate the Graphiti MCP Server with the Cursor IDE, follow these steps:
+## Choosing models
 
-1. Run the Graphiti MCP server using the SSE transport:
+### Local models (Ollama)
+
+The default LLM is a deliberate choice. Graphiti's ingestion needs strict structured output on every call, and many local models fail at it. These were tested end to end:
+
+| Model | Speed (M4 Max) | Notes |
+|---|---|---|
+| `gemma4:12b` (default) | ~20 s per episode | Correct entities; sometimes merges or duplicates facts. |
+| `qwen3.8:27b` | ~40 s per episode | More atomic facts and cleaner entity names. Needs about 18 GB. |
+
+Avoid reasoning models such as `deepseek-r1`. The client sends `think: false`, but thinking-only variants ignore it and spend their output budget reasoning, so the client rejects them with `OllamaThinkingOnlyModelError`. Use an instruct tag instead, such as `qwen3-vl:8b-instruct` rather than `qwen3-vl:8b`.
+
+If an MLX model stalls emitting whitespace until it hits the output cap ([Ollama #18567](https://github.com/ollama/ollama/issues/18567)), the client raises `OllamaOutputTruncatedError`. Switch to the model's GGUF tag, for example `qwen3.8:27b-q4_K_M`.
+
+Use Ollama 0.40.21 or later. Earlier Homebrew builds shipped without the xgrammar runtime that structured output needs on Apple-silicon (MLX) models, and they answer HTTP 501 "structured output is unavailable".
+
+For embeddings, `qwen3-embedding:0.6b` at 1024 dimensions is the default: small, fast and multilingual. Any Ollama embedding model works if you set its model name and its native dimension. Changing it on a group that already has memories means migrating that group.
+
+### Hosted models (OpenAI, Azure OpenAI)
+
+The LLM and the embedder choose their providers independently. Each role takes `ollama` (the default), `openai` or `azure_openai`:
 
 ```bash
-python src/graphiti_mcp_server.py --transport sse --use-custom-entities --group-id <your_group_id>
+LLM_PROVIDER=openai EMBEDDER_PROVIDER=ollama OPENAI_API_KEY=sk-... \
+  uv run src/graphiti_mcp_server.py --transport stdio
 ```
 
-Hint: specify a `group_id` to namespace graph data. If you do not specify a `group_id`, the server will use "default" as the group_id.
+An `openai` role needs a real `OPENAI_API_KEY`; the server checks at startup. The models come from `config/providers/openai.yml` (`gpt-5-mini` and `gpt-5-nano`), or from `MODEL_NAME` and `SMALL_MODEL_NAME`. Set `base_url` in the provider YAML, or `OPENAI_BASE_URL`, to use a gateway. Behind a corporate CA, point `ca_bundle` at an absolute path to the PEM file. Certificate verification is never turned off.
 
-or
+An `azure_openai` role needs its endpoint, its deployment name, and an API key or managed identity (`AZURE_OPENAI_*` variables). **An Azure embedder must set `embedder.dimension` explicitly** in `config/providers/azure_openai.local.yml`: 1536 for `text-embedding-3-small`, 3072 for `text-embedding-3-large`. Without it the server refuses to start (E17), because it can't learn the native length without an embed call.
+
+## Configuration
+
+Settings come from four places. For a given key, later sources win:
+
+1. Code defaults.
+2. Provider YAML, `config/providers/<provider>.yml`, deep-merged with your gitignored `config/providers/<provider>.local.yml`.
+3. Environment variables, from your shell, the client's `env` block or `.env`.
+4. Command-line flags.
+
+Put personal settings in the `.local.yml` files. They survive `git pull` and keep the shared files clean. For example, to keep the LLM loaded for 30 minutes and allow a longer context:
+
+```yaml
+# config/providers/ollama.local.yml
+llm:
+  model_parameters:
+    keep_alive: "30m"
+    num_ctx: 32768
+```
+
+[config/README.md](config/README.md) documents every YAML key and the Ollama `model_parameters` it passes through.
+
+A few environment variables override the YAML: `OLLAMA_LLM_MODEL`, `OLLAMA_EMBEDDING_MODEL`, `OLLAMA_EMBEDDING_DIM`, `OLLAMA_BASE_URL`, `LLM_TEMPERATURE` and `LLM_MAX_TOKENS`. Docker uses them to pass settings into the container. On a desktop they're a trap: a stale `OLLAMA_EMBEDDING_MODEL` in `.env` silently beats your YAML.
+
+Choosing *which* provider a role uses is separate. It resolves per role, first match wins:
+1. `--llm-provider` / `--embedder-provider`.
+2. `LLM_PROVIDER` / `EMBEDDER_PROVIDER`.
+3. `config/models.local.yml`, then `config/models.yml`.
+4. The deprecated `USE_OLLAMA`.
+5. `ollama`.
+
+### Environment variables
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `NEO4J_URI` | `bolt://localhost:7687` | Neo4j Bolt URI. Inside Docker Compose, `bolt://neo4j:7687`. |
+| `NEO4J_USER` / `NEO4J_PASSWORD` | `neo4j` / `password` | Neo4j credentials. Docker Compose defaults the password to `demodemo`. |
+| `LLM_PROVIDER` / `EMBEDDER_PROVIDER` | `ollama` | Provider per role. |
+| `OLLAMA_BASE_URL` | `http://localhost:11434/v1` | Where Ollama listens. |
+| `OLLAMA_LLM_MODEL` | `gemma4:12b` | Extraction model. |
+| `OLLAMA_EMBEDDING_MODEL` / `OLLAMA_EMBEDDING_DIM` | `qwen3-embedding:0.6b` / `1024` | Embedding model and its dimension. |
+| `SEMAPHORE_LIMIT` | `10` | How many LLM calls ingestion runs at once. Lower it if a hosted provider returns 429s. |
+| `MCP_SERVER_PORT` | `8020` | SSE port. |
+| `GRAPHITI_TELEMETRY_ENABLED` | `true` | Set `false` to turn off graphiti-core's anonymous telemetry. |
+
+### Command-line flags
+
+| Flag | Purpose |
+|---|---|
+| `--transport {sse,stdio}` | Transport. Defaults to `sse`. |
+| `--group-id` | The group this server reads and writes. Defaults to `default`. |
+| `--host`, `--port` | Where SSE listens. |
+| `--llm-provider`, `--embedder-provider` | Provider per role. |
+| `--ollama-base-url`, `--ollama-llm-model` | Ollama connection and extraction model. |
+| `--model`, `--small-model`, `--temperature`, `--max-tokens` | LLM settings for hosted providers. |
+| `--use-custom-entities` | Extract `Preference`, `Procedure` and `Requirement` entities. |
+| `--destroy-graph` | **Deletes every group in the database** at startup. There is no undo. |
+
+`--ollama-embedding-model` and `--ollama-embedding-dim` exist, but avoid them. The migration CLI can't see server flags, so it would resolve a different embedder than the server. Set the embedder in YAML instead.
+
+## Changing the embedding model
+
+Every group's vectors must come from one embedding model. Two models place the same text in unrelated spaces, so comparing their vectors is noise, and a matching dimension doesn't change that. Graphiti's deduplication compares new vectors against stored ones too, so a silent swap corrupts writes as well as search.
+
+The server writes an embedder profile (model plus dimension) for each group and checks it against the configured embedder:
+
+| State | Meaning | Search | Writes |
+|---|---|---|---|
+| `new` | The group has no vectors yet. | Hybrid | Allowed; the first write records the profile. |
+| `match` | The profile matches the configured embedder. | Hybrid | Allowed |
+| `unverified` | Vectors exist but no profile does; the group predates this feature. | Keyword only, with a notice | Refused |
+| `mismatch` | The profile names a different embedder. | Keyword only, with a notice | Refused |
+| `migrating` / `stalled` | A migration is running or was interrupted. | Keyword only, with a notice | Refused |
+
+The notice is written for the agent to pass on: it names the group and the command that fixes it.
+
+**Back up Neo4j first.** A migration writes the new vectors into shadow nodes, then swaps them in at the end. Until the swap you can abort or resume. After it, the only ways back are your backup or migrating again with the old model.
 
 ```bash
+just embeddings status --probe                 # every group's state and the vector sizes stored
+just embeddings migrate --group my-project --dry-run   # plan: text count, target model, time estimate
+just embeddings migrate --group my-project --yes
+just embeddings migrate --all --yes            # every group, one at a time
+```
+
+`just embeddings` runs the `graphiti-memory-embeddings` CLI from your checkout. In Docker, use `docker compose exec graphiti-mcp uv run python -m src.embedding_profile.cli …`.
+
+| Command | Use it when |
+|---|---|
+| `status [--group G] [--probe]` | You want to see where things stand. `--probe` also lists the vector sizes stored. |
+| `migrate (--group G \| --all)` | You changed the embedder. It re-embeds stored entity names and facts. An interrupted run resumes when you run it again, and `--takeover` (one group only) supersedes a live run. |
+| `stamp (--group G \| --all) --from-config` | You did *not* change the embedder and only need the profile written. It re-embeds a sample of stored texts and refuses unless the configured model reproduces them. |
+| `abort --group G` | You want to abandon a stalled migration before its swap. |
+
+Every command prints the embedder it resolved and the Neo4j URI (without credentials) before doing anything. Writes require `--yes`, and `--dry-run` writes nothing. The exit code is 0 for done or nothing to do, 2 for refused with nothing written, and 1 for failed while running. Error lines start with their code, such as `E5b:`, which [the spec](docs/discovery/embedding-migration.md#4-error-states) explains.
+
+Agents can migrate too. `migrate_embeddings(group_id, confirm=False)` returns the plan. `confirm=True` asks you to approve in a dialog, and it works only in clients that support MCP elicitation; the others are told to run the CLI.
+
+## Running in Docker
+
+`docker compose up` builds the server from this repo and starts it with Neo4j 5.26:
+
+```bash
+cp .env.example .env    # required: Compose refuses to start without it
 docker compose up
 ```
 
-2. Configure Cursor to connect to the Graphiti MCP server.
+- **Ollama runs on your host.** The container reaches it at `host.docker.internal:11434`, which keeps GPU acceleration; Ollama in a container on macOS has no GPU. Pull the models on the host first.
+- **The embedder is set in `docker-compose.yml`:** `OLLAMA_EMBEDDING_MODEL=qwen3-embedding:0.6b`, `OLLAMA_EMBEDDING_DIM=1024`. Change it there, and migrate your groups when you do.
+- **Ports:** clients connect to the OAuth wrapper on port 8020, which proxies to the MCP server on 8021 inside the container.
+- **Config is baked into the image:** after editing `config/`, rebuild. Variables in `.env` apply on restart.
+- **Graphiti's reranker needs an `OPENAI_API_KEY` even on Ollama.** The server installs a no-op reranker, and Compose passes the placeholder `abc`.
 
-```json
-{
-  "mcpServers": {
-    "graphiti-memory": {
-      "url": "http://localhost:8020/sse"
-    }
-  }
-}
-```
-
-3. Add the Graphiti rules to Cursor's User Rules. See [cursor_rules.md](cursor_rules.md) for details.
-
-4. Kick off an agent session in Cursor.
-
-The integration enables AI assistants in Cursor to maintain persistent memory through Graphiti's knowledge graph
-capabilities.
-
-## Integrating with Claude Desktop (Docker MCP Server)
-
-The Graphiti MCP Server container uses the SSE MCP transport. Claude Desktop does not natively support SSE, so you'll need to use a gateway like `mcp-remote`.
-
-1.  **Run the Graphiti MCP server using SSE transport**:
-
-    ```bash
-    docker compose up
-    ```
-
-2.  **(Optional) Install `mcp-remote` globally**:
-    If you prefer to have `mcp-remote` installed globally, or if you encounter issues with `npx` fetching the package, you can install it globally. Otherwise, `npx` (used in the next step) will handle it for you.
-
-    ```bash
-    npm install -g mcp-remote
-    ```
-
-3.  **Configure Claude Desktop**:
-    Open your Claude Desktop configuration file (usually `claude_desktop_config.json`) and add or modify the `mcpServers` section as follows:
-
-    ```json
-    {
-      "mcpServers": {
-        "graphiti-memory": {
-          // You can choose a different name if you prefer
-          "command": "npx", // Or the full path to mcp-remote if npx is not in your PATH
-          "args": [
-            "mcp-remote",
-            "http://localhost:8020/sse" // Ensure this matches your Graphiti server's SSE endpoint
-          ]
-        }
-      }
-    }
-    ```
-
-    If you already have an `mcpServers` entry, add `graphiti-memory` (or your chosen name) as a new key within it.
-
-4.  **Restart Claude Desktop** for the changes to take effect.
-
-## Embedding migration
-
-The server records which embedder wrote each group's vectors. If you change the embedder (the provider, the model or the dimension), a group written by another one reads as `unverified` or `mismatch`: search falls back to keyword results with a notice, and writes to that group are paused, until you resolve it. The default embedder is `qwen3-embedding:0.6b` at 1024 dimensions; a group embedded with another model (for example the previous default, `nomic-embed-text` at 768) needs `graphiti-memory-embeddings migrate`.
-
-**Back up Neo4j before migrating.** Migration rewrites every vector in a group (it writes shadow copies first and swaps them in at the end, and it can be resumed or aborted until the swap). A backup is the only way back after the swap, other than migrating again with the old embedder.
-
-Configure the embedder with the provider YAML (`config/providers/<provider>.yml` and its `*.local.yml`) or the `OLLAMA_EMBEDDING_*` environment variables. The CLI resolves the embedder the same way the server does, but it cannot see the server's `--ollama-embedding-*` flags.
-
-```bash
-graphiti-memory-embeddings status [--group G] [--probe]
-graphiti-memory-embeddings stamp   (--group G | --all) (--from-config | --model M --dimension N [--provider P]) [--force] (--yes | --dry-run)
-graphiti-memory-embeddings migrate (--group G | --all) [--dry-run] [--batch-size 64] [--takeover] [--yes]
-graphiti-memory-embeddings abort   --group G --yes
-```
-
-- **`status`** lists each group's state (`new`, `match`, `unverified`, `mismatch`, `migrating`, `stalled`); `--probe` also lists the vector sizes stored.
-- **`stamp`** records which embedder wrote a group's existing vectors, without changing them. Use it when you did not change embedders. `--from-config` samples stored vectors and refuses unless the configured embedder reproduces them; `--dry-run` prints the sample count, minimum and median and writes nothing.
-- **`migrate`** re-embeds a group with the configured embedder. `--dry-run` prints the plan and a time estimate. A stalled run resumes when you run it again; `--takeover` (one group only) supersedes a live run.
-- **`abort`** abandons a stalled migration before its swap phase.
-
-Every invocation prints the resolved embedder and the Neo4j URI (without credentials) first. Writes need `--yes`. Exit code 0 means done or nothing to do, 2 means refused with nothing written, 1 means failed while running; error lines start with their code (for example `E5b:`). `--all` goes group by group: a refused group is reported and the run continues, a failure stops the rest.
-
-**From a repo checkout:** `just embeddings migrate --all --dry-run`, then `just embeddings migrate --all --yes`.
-
-**In Docker:** `docker compose exec graphiti-mcp-<group> uv run python -m src.embedding_profile.cli migrate --all --dry-run`.
-
-A client that supports elicitation can also call the `migrate_embeddings` MCP tool, which shows the plan and asks you to confirm; the CLI with `--yes` is the path that does not depend on the client.
+To run one container per group against a shared Neo4j (one for work, one for writing, and so on), see [docs/MULTI_GROUP_SETUP.md](docs/MULTI_GROUP_SETUP.md). For live code sync during development, see [docs/DOCKER_WATCH.md](docs/DOCKER_WATCH.md).
 
 ## Troubleshooting
 
-### Ollama Configuration Issues
+**The server won't start on Ollama.** Check that Ollama answers (`curl http://localhost:11434/v1/models`) and that both models appear in `ollama list`. Check that `LLM_PROVIDER` and `EMBEDDER_PROVIDER` are unset or `ollama`.
 
-**Server won't start with Ollama:**
-- Ensure Ollama is installed and running: `ollama serve`
-- Check that required models are pulled: `ollama list`
-- Verify Ollama server is accessible: `curl http://localhost:11434/v1/models`
-- Check that `LLM_PROVIDER` / `EMBEDDER_PROVIDER` are unset or `ollama` (the default), and that `USE_OLLAMA` (deprecated) is not `false`
+**HTTP 501 "structured output is unavailable".** Your Ollama build lacks xgrammar. Upgrade to 0.40.21 or later.
 
-**Model not found errors:**
-- Pull the required model: `ollama pull <model-name>`
-- Check model name spelling (case-sensitive)
-- Verify model is available in Ollama library
+**Searches return keyword results with a notice about the embedder.** That's the guard. Run `just embeddings status` to see the group's state, then migrate or stamp it as described in [Changing the embedding model](#changing-the-embedding-model).
 
-**Embedding dimension mismatch:**
-- Ensure `OLLAMA_EMBEDDING_DIM` matches your embedding model's output dimension
-- Common dimensions: 384 (all-minilm-l6-v2), 768 (nomic-embed-text), 1024 (qwen3-embedding:0.6b, the default), 1536 (`text-embedding-3-small`)
+**`status` shows an embedder you didn't expect.** Something outranks your YAML. Look for `OLLAMA_EMBEDDING_*` or `EMBEDDER_PROVIDER` in `.env` and in your client's `env` block.
 
-**Performance issues:**
-- Try smaller models for faster response times
-- Adjust `SEMAPHORE_LIMIT` for concurrency control
-- Consider using remote Ollama servers for distributed workloads
+**A memory you just added isn't in search yet.** Extraction is still running. Episodes are processed one at a time per group, at about 20 seconds each on `gemma4:12b`. Errors during extraction go to the server log, not back to the agent.
 
-### General Issues
+**429 errors from a hosted provider.** Lower `SEMAPHORE_LIMIT`.
 
-**Neo4j connection errors:**
-- Verify Neo4j is running and accessible
-- Check connection credentials and URI
-- Ensure Neo4j version is 5.26 or later
-
-**MCP client connection issues:**
-- Verify transport method (stdio vs sse) matches client requirements
-- Check port configuration for SSE transport
-- Ensure firewall allows connections on configured ports
-
-## Requirements
-
-- Python 3.10 or higher
-- Neo4j database (version 5.26 or later required)
-- **Ollama** installed and running (default) OR OpenAI API key (for LLM operations)
-- MCP-compatible client
+**`Connection refused` to Neo4j from a server on your host.** Use `bolt://localhost:7687`. `bolt://neo4j:7687` only resolves inside Docker Compose.
 
 ## Telemetry
 
-The Graphiti MCP server uses the Graphiti core library, which includes anonymous telemetry collection. When you initialize the Graphiti MCP server, anonymous usage statistics are collected to help improve the framework.
+graphiti-core collects anonymous usage statistics: an anonymous ID, OS and Python version, the Graphiti version and the provider types configured. It never sends graph content, personal data or keys. Set `GRAPHITI_TELEMETRY_ENABLED=false` to turn it off. Details are in [Graphiti's README](https://github.com/getzep/graphiti).
 
-### What's Collected
-
-- Anonymous identifier and system information (OS, Python version)
-- Graphiti version and configuration choices (LLM provider, database backend, embedder type)
-- **No personal data, API keys, or actual graph content is ever collected**
-
-### How to Disable
-
-To disable telemetry in the MCP server, set the environment variable:
+## Development
 
 ```bash
-export GRAPHITI_TELEMETRY_ENABLED=false
+uv sync --extra dev
+just check        # format, lint (ruff + pyright), and the test suite
+just test -k pattern
 ```
 
-Or add it to your `.env` file:
+The Neo4j-backed tests are skipped unless `NEO4J_TEST_URI` points at a disposable database; they create and delete their own groups. Design specs live in [docs/discovery/](docs/discovery/). See [CONTRIBUTING.md](CONTRIBUTING.md) for the workflow.
 
-```
-GRAPHITI_TELEMETRY_ENABLED=false
-```
-
-For complete details about what's collected and why, see the [Telemetry section in the main Graphiti README](../README.md#telemetry).
-
-## 📦 Distribution and Publishing
-
-This project is automatically published to PyPI using GitHub Actions and trusted publishing:
-
-- **PyPI**: https://pypi.org/project/montesmakes.graphiti-memory/
-- **Installation**: `uvx montesmakes.graphiti-memory` or `uv tool install montesmakes.graphiti-memory`
-
-### For Maintainers
-
-- **Release Process**: Use `scripts/prepare-release.sh` to prepare new releases
-- **Publishing Setup**: See [docs/PYPI_SETUP.md](docs/PYPI_SETUP.md) for complete PyPI configuration
-- **Manual Testing**: Use the "Manual Package Test" GitHub Action workflow
-
-Releases are automatically published to PyPI when a new GitHub release is created. TestPyPI deployment happens automatically on pushes to the `main` branch.
-
-## 🤝 Contributing
-
-Contributions are welcome! Please see [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
-
-### Development Setup
-
-1. **Clone the repository**:
-   ```bash
-   git clone https://github.com/mandelbro/graphiti-memory.git
-   cd graphiti/mcp_server
-   ```
-
-2. **Install dependencies**:
-   ```bash
-   uv sync --extra dev
-   ```
-
-3. **Run tests**:
-   ```bash
-   uv run pytest
-   ```
-
-4. **Format and lint**:
-   ```bash
-   uv run ruff format
-   uv run ruff check
-   ```
+Releases go to PyPI from GitHub releases; maintainers should read [docs/PYPI_SETUP.md](docs/PYPI_SETUP.md).
 
 ## License
 
-This project is licensed under the same license as the parent Graphiti project.
+Apache 2.0. See [LICENSE](LICENSE).
