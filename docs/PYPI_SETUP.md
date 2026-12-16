@@ -33,7 +33,10 @@ A pending publisher doesn't reserve the name. If someone else registers `sorenai
 
 ### 2. Create the GitHub environments
 
-In the repository, go to **Settings → Environments** and create `pypi` and `testpypi`. On `pypi`, restrict deployments to the `main` branch and its tags, and add yourself as a required reviewer. Then a release waits for your approval before it uploads.
+In the repository, go to **Settings → Environments** and create `pypi` and `testpypi`.
+
+- **`pypi`:** under **Deployment branches and tags**, choose *Selected branches and tags* and add a **tag** rule for `v*`. A release runs on its tag (`refs/tags/v0.4.4`), not on a branch, so a `main` branch rule alone blocks every release. Add yourself as a required reviewer, and leave *Prevent self-review* off if you're the only maintainer, or you can't approve your own releases. A release then waits for your approval before it uploads.
+- **`testpypi`:** a manual run deploys from the branch you pick, so allow `main`, or no restriction if you want dry runs from feature branches. A required reviewer here is optional.
 
 ## Cutting a release
 
