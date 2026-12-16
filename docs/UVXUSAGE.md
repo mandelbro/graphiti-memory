@@ -44,7 +44,7 @@ uv tool upgrade sorenai.graphiti-memory
 
 ## Configuration under uvx
 
-The YAML files in the repo's `config/` directory are not part of the PyPI package. A uvx install runs on the code defaults plus whatever you pass through environment variables and flags. That covers the common cases. Per-model tuning such as `num_ctx` and `keep_alive`, `*.local.yml` overrides and the Azure OpenAI embedder (which needs `embedder.dimension` in YAML) need a source checkout; see [config/README.md](../config/README.md).
+The package carries the shared provider YAML from the repo's `config/` directory, so a uvx install gets the same defaults as a checkout, including the Ollama tuning (`num_ctx`, `keep_alive`) and the OpenAI model names. What it can't take is your own `*.local.yml` overrides, because those live inside the installed package. Override with environment variables and flags instead. The one setting that needs a source checkout is an Azure OpenAI embedder, whose `embedder.dimension` must be set in YAML; see [config/README.md](../config/README.md).
 
 Useful Ollama overrides:
 
@@ -79,7 +79,7 @@ uvx sorenai.graphiti-memory --llm-provider openai --embedder-provider openai \
   --model gpt-5-mini --small-model gpt-5-nano
 ```
 
-Pass `--model` and `--small-model` explicitly under uvx: the OpenAI model defaults live in the YAML that the package doesn't ship. `LLM_PROVIDER` and `EMBEDDER_PROVIDER` work as environment variables too. `--use-ollama` still works but is deprecated.
+The OpenAI models default to `gpt-5-mini` and `gpt-5-nano`; pass `--model` and `--small-model` to change them. `LLM_PROVIDER` and `EMBEDDER_PROVIDER` work as environment variables too. `--use-ollama` still works but is deprecated.
 
 Switching the embedder provider is an embedder change like any other: migrate existing groups first.
 

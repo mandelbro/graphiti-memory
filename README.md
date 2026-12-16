@@ -88,7 +88,7 @@ The server is also published as [`sorenai.graphiti-memory`](https://pypi.org/pro
 uvx sorenai.graphiti-memory --transport stdio --group-id my-project
 ```
 
-The repo checkout is the better default for now. The PyPI package doesn't include the `config/` YAML files, so a uvx install runs on code defaults, environment variables and flags only: Ollama `model_parameters` such as `num_ctx` don't apply, and a hosted provider needs `--model` and `--small-model` set explicitly. The `just` recipes, including the migration CLI, also live in the checkout. See [docs/UVXUSAGE.md](docs/UVXUSAGE.md) for the uvx details.
+The package carries the shared provider YAML, so it starts from the same defaults as a checkout. Your own `*.local.yml` overrides and the `just` recipes, including the migration CLI, need the checkout; under uvx, override with environment variables and flags. See [docs/UVXUSAGE.md](docs/UVXUSAGE.md) for the uvx details.
 
 ## Connecting clients
 

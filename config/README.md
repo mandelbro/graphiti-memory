@@ -2,7 +2,7 @@
 
 This directory holds the YAML that picks and tunes the memory server's LLM and embedder. Out of the box both run on Ollama (`gemma4:12b` for extraction, `qwen3-embedding:0.6b` at 1024 dimensions for search vectors), so a fresh checkout needs no API key and no edits here.
 
-These files are read from a source checkout or the Docker image. The PyPI package doesn't include them; a uvx install runs on the code defaults plus environment variables and flags ([docs/UVXUSAGE.md](../docs/UVXUSAGE.md)).
+A source checkout and the Docker image read these files directly. The PyPI package carries a copy of the shared ones (`models.yml` and `providers/*.yml`, never `*.local.yml`), so a uvx install starts from the same defaults but takes overrides only from environment variables and flags ([docs/UVXUSAGE.md](../docs/UVXUSAGE.md)).
 
 ## Layout
 

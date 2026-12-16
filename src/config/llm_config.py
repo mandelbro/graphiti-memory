@@ -32,8 +32,9 @@ from .tls import check_ca_bundle
 logger = logging.getLogger(__name__)
 
 PLACEHOLDER_API_KEY = "abc"  # the docker-compose default for OPENAI_API_KEY
-DEFAULT_LLM_MODEL = "deepseek-r1:7b"
-SMALL_LLM_MODEL = "deepseek-r1:7b"
+# Hosted (openai / azure_openai) fallbacks; they match config/providers/openai.yml.
+DEFAULT_LLM_MODEL = "gpt-5-mini"
+SMALL_LLM_MODEL = "gpt-5-nano"
 
 
 class GraphitiLLMConfig(BaseModel):

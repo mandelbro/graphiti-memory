@@ -16,7 +16,9 @@ from src.config.embedder_config import (
     DEFAULT_EMBEDDER_MODEL,
     DEFAULT_OLLAMA_EMBEDDING_DIM,
 )
+from src.config.llm_config import DEFAULT_LLM_MODEL, SMALL_LLM_MODEL
 from src.config.provider_selection import VALID_PROVIDERS
+from src.ollama_client import DEFAULT_OLLAMA_LLM_MODEL
 
 from ..utils.initialization_state import initialization_manager
 from .graphiti_client import initialize_graphiti
@@ -24,22 +26,16 @@ from .graphiti_client import initialize_graphiti
 if TYPE_CHECKING:
     from src.config import GraphitiConfig, MCPConfig
 
-# Default model configurations
-DEFAULT_LLM_MODEL = "deepseek-r1:7b"
-SMALL_LLM_MODEL = "deepseek-r1:7b"
-
 logger = logging.getLogger(__name__)
 
 
 def build_parser() -> argparse.ArgumentParser:
     """Build the server's CLI parser (also used by tests to get realistic namespaces)."""
-    parser = argparse.ArgumentParser(
-        description="Run the Graphiti MCP server with optional LLM client"
-    )
+    parser = argparse.ArgumentParser(description="Run the Graphiti Memory MCP server")
     parser.add_argument(
         "--group-id",
         help="Namespace for the graph. This is an arbitrary string used to organize related data. "
-        "If not provided, a random UUID will be generated.",
+        "(default: 'default')",
     )
     parser.add_argument(
         "--transport",
@@ -49,16 +45,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--model",
-        help=f"Model name to use with the LLM client. (default: {DEFAULT_LLM_MODEL})",
+        help=f"LLM model for openai / azure_openai. (default: the provider YAML, else {DEFAULT_LLM_MODEL})",
     )
     parser.add_argument(
         "--small-model",
-        help=f"Small model name to use with the LLM client. (default: {SMALL_LLM_MODEL})",
+        help=f"Small LLM model for openai / azure_openai. (default: the provider YAML, else {SMALL_LLM_MODEL})",
     )
     parser.add_argument(
         "--temperature",
         type=float,
-        help="Temperature setting for the LLM (0.0-2.0). Lower values make output more deterministic. (default: 0.7)",
+        help="Temperature setting for the LLM (0.0-2.0). Lower values make output more deterministic. (default: the provider YAML's llm.temperature)",
     )
     parser.add_argument(
         "--max-tokens",
@@ -66,7 +62,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="Maximum tokens for LLM responses (default: 8192)",
     )
     parser.add_argument(
-        "--destroy-graph", action="store_true", help="Destroy all Graphiti graphs"
+        "--destroy-graph",
+        action="store_true",
+        help="Delete every group in the database at startup. There is no undo.",
     )
     parser.add_argument(
         "--use-custom-entities",
@@ -109,7 +107,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--ollama-llm-model",
-        help=f"Ollama LLM model name (default: {DEFAULT_LLM_MODEL})",
+        help=f"Ollama LLM model name (default: {DEFAULT_OLLAMA_LLM_MODEL})",
     )
     parser.add_argument(
         "--ollama-embedding-model",

@@ -2280,7 +2280,7 @@ requires-dist = [
     { name = "fastapi", specifier = ">=0.116.1" },
     { name = "graphiti-core", specifier = ">=0.32.1,<0.33" },
     { name = "httpx", specifier = ">=0.28.1" },
-    { name = "mcp", specifier = ">=1.12.4" },
+    { name = "mcp", specifier = ">=1.16,<2" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.17.1" },
     { name = "openai", specifier = ">=1.99.9" },
     { name = "pyright", marker = "extra == 'dev'", specifier = ">=1.1.0" },
