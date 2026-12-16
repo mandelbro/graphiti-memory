@@ -41,10 +41,15 @@ llm:
     # Stop sequences
     # stop: ["Human:", "Assistant:"]
 
-    # How long to keep model loaded in memory after use
-    # Examples: "5m" (5 minutes), "30s" (30 seconds), "2h" (2 hours)
-    # Special values: "0" (unload immediately), "-1" (keep forever)
-    # Can also be specified as integer seconds (e.g., 300 for 5 minutes)
+    # How long Ollama keeps the LLM loaded after a request. "5m" matches Ollama's own default.
+    # - Shorter frees the model's memory sooner (several GB for a 12b model) but reloads it
+    #   after each idle gap, which takes seconds. add_memory queues episodes, so the agent
+    #   never waits on a reload; it only slows ingestion.
+    # - Longer keeps ingestion fast across gaps between sessions, but holds the memory while idle.
+    # Values: a duration ("30s", "30m", "2h"), integer seconds, "0" (unload after each request)
+    # or "-1" (keep loaded). Set a personal value in config/providers/ollama.local.yml.
+    # This applies to the LLM only: the embedder uses /v1/embeddings, which doesn't send
+    # keep_alive, so the embedding model follows the Ollama server's OLLAMA_KEEP_ALIVE (default 5m).
     keep_alive: "5m"
 
 embedder:
