@@ -2234,7 +2234,7 @@ wheels = [
 
 [[package]]
 name = "sorenai-graphiti-memory"
-version = "0.4.3"
+version = "0.5.0"
 source = { editable = "." }
 dependencies = [
     { name = "aiohttp" },

@@ -1,6 +1,6 @@
 [project]
 name = "sorenai.graphiti-memory"
-version = "0.4.3"
+version = "0.5.0"
 description = "Local-first long-term memory for AI agents: an MCP server on Graphiti temporal knowledge graphs, with Ollama by default and safe embedding-model migration"
 readme = "README.md"
 requires-python = ">=3.10,<4"
