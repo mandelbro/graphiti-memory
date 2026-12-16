@@ -58,7 +58,7 @@ No API keys are needed for any test. The services involved are:
   just test -m integration
   ```
 
-- **`tests/test_graphiti_pipeline_integration.py`** is older and uses its own `TEST_NEO4J_URI`, `TEST_NEO4J_USER` and `TEST_NEO4J_PASSWORD`. It is skipped unless `TEST_NEO4J_PASSWORD` is set, and its URI defaults to `bolt://localhost:7687`. Point it at the same disposable database, never your live one.
+- **`tests/test_graphiti_pipeline_integration.py`** runs graphiti's whole ingestion pipeline against Ollama, which is slow, so it's opt-in: set `RUN_PIPELINE_TESTS=1` as well as the `NEO4J_TEST_*` variables above. It uses the same live-database refusal as the other Neo4j tests.
 - **The Ollama client integration tests** run whenever an Ollama answers at `OLLAMA_TEST_URL` (default `http://localhost:11434`). They skip the model-dependent test unless `OLLAMA_TEST_MODEL` (default `gemma4:12b`) is pulled.
 
 ## Where things live

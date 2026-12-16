@@ -42,15 +42,16 @@ from src.models import (
 from src.ollama_client import OllamaClient
 from src.tools.memory_tools import add_memory
 from src.utils.initialization_state import initialization_manager
+from tests.neo4j_support import UnsafeTestDatabase, pipeline_connection
 
 logger = logging.getLogger(__name__)
 
-# These tests write to a real Neo4j. Without explicit credentials they used to fall
-# back to neo4j/password, hammer a developer's live database, and trip its
-# authentication rate limit. Opt in by setting TEST_NEO4J_PASSWORD.
+# These tests write to a real Neo4j and need Ollama with a slow model, so they are opt-in
+# (RUN_PIPELINE_TESTS=1). The database comes from NEO4J_TEST_* with the same live-database
+# refusal as every other Neo4j test: never NEO4J_URI, .env or the default Bolt port.
 pytestmark = pytest.mark.skipif(
-    not os.getenv("TEST_NEO4J_PASSWORD"),
-    reason="set TEST_NEO4J_URI/TEST_NEO4J_USER/TEST_NEO4J_PASSWORD to run against Neo4j",
+    not os.getenv("RUN_PIPELINE_TESTS"),
+    reason="set RUN_PIPELINE_TESTS=1 and NEO4J_TEST_URI/USER/PASSWORD to run the pipeline suite",
 )
 
 
@@ -68,12 +69,15 @@ class TestGraphitiPipelineIntegration:
         """Create test configuration for integration tests."""
         from src.config import Neo4jConfig
 
+        try:
+            conn = pipeline_connection(os.environ)
+        except UnsafeTestDatabase as exc:
+            pytest.fail(f"refusing to run against a possibly live database: {exc}")
+        if conn is None:
+            pytest.skip("NEO4J_TEST_URI is not set")
+
         return GraphitiConfig(
-            neo4j=Neo4jConfig(
-                uri=os.getenv("TEST_NEO4J_URI", "bolt://localhost:7687"),
-                user=os.getenv("TEST_NEO4J_USER", "neo4j"),
-                password=os.getenv("TEST_NEO4J_PASSWORD", "password"),
-            ),
+            neo4j=Neo4jConfig(uri=conn.uri, user=conn.user, password=conn.password),
             llm=GraphitiLLMConfig(
                 model="gpt-oss:latest",
                 provider="ollama",
