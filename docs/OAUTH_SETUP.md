@@ -1,96 +1,77 @@
-# OAuth Setup for Graphiti MCP Server
+# OAuth Wrapper for Claude Code
 
-This document explains how OAuth authentication is implemented for the Graphiti MCP server when used with Claude Code.
+Claude Code probes an SSE MCP server for OAuth 2.1 discovery and dynamic client registration before it connects. The memory server speaks MCP, not OAuth, so a small FastAPI app (`src/oauth_wrapper.py`) sits in front of it. The wrapper answers the OAuth requests and proxies everything else to the memory server.
 
-## Overview
+## How it fits together
 
-Claude Code expects MCP servers using SSE transport to support OAuth 2.1 authentication. The Graphiti MCP server implements this through an OAuth wrapper that provides the required endpoints.
+| Process | Port | Role |
+|---|---|---|
+| `src/oauth_wrapper.py` | `MCP_SERVER_PORT` (8020) | Public. Serves OAuth metadata and registration, proxies `/sse` and `/messages/`. |
+| `src/graphiti_mcp_server.py` | `MCP_INTERNAL_PORT` (8021) | The memory server, started with `--transport sse --port $MCP_INTERNAL_PORT`. |
 
-## Architecture
+Clients connect to `http://localhost:8020/sse`. The wrapper forwards to `http://localhost:$MCP_INTERNAL_PORT`, so both processes have to run on the same host or in the same container.
 
-The OAuth implementation consists of two components:
+Endpoints the wrapper serves:
 
-1. **MCP Server** (`graphiti_mcp_server.py`) - Runs on an internal port (default: 8021)
-2. **OAuth Wrapper** (`oauth_wrapper.py`) - Runs on the public port (default: 8020) and provides OAuth endpoints
-
-## OAuth Endpoints
-
-The wrapper provides the following OAuth endpoints required by Claude Code:
-
-- `/.well-known/oauth-authorization-server` - OAuth server metadata
-- `/.well-known/oauth-protected-resource` - Protected resource metadata
-- `/register` - Dynamic client registration
-- `/sse` - Proxied SSE endpoint
+- `GET /.well-known/oauth-authorization-server` (also under `/sse/.well-known/…`): authorization server metadata
+- `GET /.well-known/oauth-protected-resource`: protected resource metadata
+- `POST /register`: dynamic client registration
+- `GET|POST /sse` and `POST /messages/`: proxied to the memory server
+- `GET /`: a small identity response, handy as a liveness check
 
 ## Configuration
 
-OAuth settings can be configured via environment variables:
+The wrapper reads only environment variables; it takes no command-line flags.
 
 ```bash
-# OAuth Configuration
-OAUTH_CLIENT_ID=graphiti-mcp                    # OAuth client ID
-OAUTH_CLIENT_SECRET=your-secret-key-here         # OAuth client secret
-OAUTH_ISSUER=http://localhost:8020               # OAuth issuer URL
-OAUTH_AUDIENCE=graphiti-mcp                      # OAuth audience
-
-# Server Ports
-MCP_SERVER_PORT=8020                             # Public port for OAuth wrapper
-MCP_INTERNAL_PORT=8021                           # Internal port for MCP server
+MCP_SERVER_PORT=8020        # port the wrapper listens on
+MCP_INTERNAL_PORT=8021      # port of the memory server it proxies to (falls back to 2401 if unset)
+OAUTH_CLIENT_ID=graphiti-mcp
+OAUTH_CLIENT_SECRET=...     # generate with: openssl rand -base64 48
+OAUTH_ISSUER=http://localhost:8020
+OAUTH_AUDIENCE=graphiti-mcp
 ```
 
-## Running with OAuth
+Always set `MCP_INTERNAL_PORT`. The 2401 fallback doesn't match the server's own default port (8020), so leaving it unset breaks the proxy.
 
-### Option 1: Using the Shell Script
+`OAUTH_ISSUER` is the only OAuth value the wrapper puts to work today: it becomes the base URL in the metadata responses, so it must match the address clients use. `OAUTH_CLIENT_ID`, `OAUTH_CLIENT_SECRET` and `OAUTH_AUDIENCE` are read but not yet checked against anything.
+
+## Running it
+
+**Docker Compose** (the usual way). The `graphiti-mcp` service in `docker-compose.yml` starts both processes in one container and publishes only port 8020. It needs a `.env` file in the repo root.
 
 ```bash
-cd mcp_server
-./run_with_oauth.sh
+docker compose up -d
 ```
 
-### Option 2: Using Docker Compose
+For one container per memory group, see [MULTI_GROUP_SETUP.md](MULTI_GROUP_SETUP.md).
+
+**By hand**, from a source checkout:
 
 ```bash
-cd mcp_server
-docker-compose up
+export MCP_SERVER_PORT=8020 MCP_INTERNAL_PORT=8021
+
+# Terminal 1: the memory server on the internal port
+uv run python src/graphiti_mcp_server.py --transport sse --port 8021 --group-id my-project
+
+# Terminal 2: the wrapper on the public port
+uv run python src/oauth_wrapper.py
 ```
 
-### Option 3: Manual Setup
+## Checking the endpoints
 
 ```bash
-# Terminal 1: Start MCP server on internal port
-python src/graphiti_mcp_server.py --transport sse --port $MCP_INTERNAL_PORT
-
-# Terminal 2: Start OAuth wrapper on public port
-python src/oauth_wrapper.py
-```
-
-## How It Works
-
-1. Claude Code connects to the OAuth wrapper on port 8020
-2. The wrapper handles OAuth discovery and registration requests
-3. SSE requests are proxied to the actual MCP server on port 8021
-4. The MCP server processes the actual tool calls and responses
-
-## Testing OAuth Endpoints
-
-You can test the OAuth endpoints manually:
-
-```bash
-# Check OAuth server metadata
 curl http://localhost:8020/.well-known/oauth-authorization-server
-
-# Check protected resource metadata
 curl http://localhost:8020/.well-known/oauth-protected-resource
-
-# Register a client
 curl -X POST http://localhost:8020/register \
   -H "Content-Type: application/json" \
   -d '{"client_name": "Test Client"}'
 ```
 
-## Security Notes
+## Security
 
-- The default `OAUTH_CLIENT_SECRET` should be changed in production
-- In production, consider using a proper database for storing registered clients
-- The current implementation stores clients in memory, which is lost on restart
-- Consider implementing proper token validation and refresh token support for production use
+This wrapper exists to satisfy Claude Code's discovery handshake on a developer machine. It is not an authorization server.
+
+- Tokens are not validated, and the advertised `/authorize` and `/token` endpoints aren't implemented. Anyone who can reach the port can read and write the memory graph. Keep it on localhost or a trusted network.
+- Registered clients live in memory and disappear on restart.
+- Replace the default `OAUTH_CLIENT_SECRET` (`graphiti-secret-key-change-this-in-production`) with a generated one anyway. It costs nothing now, and the default stops being harmless once the wrapper starts checking secrets.

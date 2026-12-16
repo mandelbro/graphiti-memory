@@ -1,9 +1,9 @@
-## Instructions for Using Graphiti's MCP Tools for Agent Memory
+## Instructions for Using Graphiti Memory
 
 ### Before Starting Any Task
 
-- **Always search first:** Use the `search_nodes` tool to look for relevant preferences and procedures before beginning work.
-- **Search for facts too:** Use the `search_facts` tool to discover relationships and factual information that may be relevant to your task.
+- **Always search first:** Use the `search_memory_nodes` tool to look for relevant preferences and procedures before beginning work.
+- **Search for facts too:** Use the `search_memory_facts` tool to discover relationships and factual information that may be relevant to your task.
 - **Filter by entity type:** Specify `Preference`, `Procedure`, or `Requirement` in your node search to get targeted results.
 - **Review all matches:** Carefully examine any preferences, procedures, or facts that match your current task.
 
@@ -35,6 +35,6 @@
 
 - **Notices are for the user:** If a tool result says to tell the user the group's embedder is unverified, mismatched or migrating, pass that on. Do not retry the write.
 - **`migrate_embeddings`:** Call it with `confirm=False` to show the plan (entities, facts, source and target). Call it with `confirm=True` only when the user asks to migrate; the user then approves in a dialog. Never call it on your own initiative.
-- **`get_status`:** `details.embeddings` lists each group's embedder state, and `details.embeddings_tool_runs` shows why the latest migration started from this server was refused.
+- **The status resource (`http://graphiti/status`):** `details.embeddings` lists each group's embedder state, and `details.embeddings_tool_runs` shows why the latest migration started from this server was refused.
 
 **Remember:** The knowledge graph is your memory. Use it consistently to provide personalized assistance that respects the user's established preferences, procedures, and factual context.

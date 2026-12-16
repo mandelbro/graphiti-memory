@@ -1,6 +1,6 @@
 {
   "mcpServers": {
-    "graphiti": {
+    "graphiti-memory": {
       "transport": "sse",
       "url": "http://localhost:8020/sse"
     }
