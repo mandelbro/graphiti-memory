@@ -10,7 +10,7 @@ import sys
 from typing import Any
 
 from dotenv import load_dotenv
-from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp import Context, FastMCP
 
 # Import configuration classes
 from src.config import (
@@ -28,6 +28,7 @@ from src.models import (
     EpisodeSearchResponse,
     ErrorResponse,
     FactSearchResponse,
+    MigrationPlanResponse,
     NodeSearchResponse,
     Preference,
     Procedure,
@@ -64,6 +65,9 @@ from src.tools import (
 from src.tools import (
     search_memory_nodes as tools_search_memory_nodes,
 )
+from src.tools.migration_tools import (
+    migrate_embeddings as tools_migrate_embeddings,
+)
 
 load_dotenv()
 
@@ -91,6 +95,8 @@ Key capabilities:
 5. Retrieve specific entities/episodes by UUID
 
 Organized by group_id for separate knowledge domains. Requires proper database configuration and API keys.
+
+If a tool result contains a notice starting 'Tell the user:', relay it verbatim.
 """
 
 # MCP server instance
@@ -173,6 +179,14 @@ async def clear_graph(group_id: str | None = None) -> SuccessResponse | ErrorRes
     return await tools_clear_graph(group_id)
 
 
+@mcp.tool()
+async def migrate_embeddings(
+    group_id: str, confirm: bool = False, *, ctx: Context
+) -> MigrationPlanResponse | SuccessResponse | ErrorResponse:
+    """Re-embed one group with the configured embedder. confirm=False returns the plan only; confirm=True asks the user to approve first."""
+    return await tools_migrate_embeddings(group_id, confirm, ctx=ctx)
+
+
 @mcp.resource("http://graphiti/status")
 async def get_status() -> StatusResponse:
     return await tools_get_status()
@@ -197,6 +211,7 @@ __all__ = [
     "delete_episode",
     "get_entity_edge",
     "clear_graph",
+    "migrate_embeddings",
     "get_status",
     # Configuration classes
     "GraphitiConfig",

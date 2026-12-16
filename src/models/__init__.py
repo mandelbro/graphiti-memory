@@ -18,6 +18,7 @@ from .response_models import (
     EpisodeSearchResponse,
     ErrorResponse,
     FactSearchResponse,
+    MigrationPlanResponse,
     NodeResult,
     NodeSearchResponse,
     StatusResponse,
@@ -37,6 +38,7 @@ __all__ = [
     "NodeResult",
     "NodeSearchResponse",
     "FactSearchResponse",
+    "MigrationPlanResponse",
     "EpisodeSearchResponse",
     "StatusResponse",
 ]

@@ -1,12 +1,14 @@
 # Spec: Embedder Profiles and Embedding Migration
 
-- **Status**: Ratified on 2026-12-11 (Draft 4). Zod round 3 approved it with concerns, and its F1–F5 and nits are applied. Implementation starts after PR #5 merges. Revision history is in Appendix A.
+- **Status**: Ratified on 2026-12-11 (Draft 4). Zod round 3 approved it with concerns, and its F1–F5 and nits are applied. Revision 5 (2026-12-11, user decision) adds the default-embedder switch as Batch 8. Revision history is in Appendix A.
 - **Depends on**: `docs/discovery/independent-llm-embedder-providers.md` (Revision 4), which lands first. Its D9 dimension check was removed in favor of this spec.
 - **Target**: move every existing group from OpenAI `text-embedding-3-large` (truncated to 1024) to local Ollama `qwen3-embedding:0.6b`, with the dimension explicitly 1024.
 - **New files**:
   - `src/embedding_profile/profile.py`: profile, identity and state.
-  - `src/embedding_profile/leases.py`: the lock-first writer and migration leases.
+  - `src/embedding_profile/leases.py`: the lock-first writer leases.
+  - `src/embedding_profile/acquire.py`: acquiring the migration lease and draining writers (Revision 12).
   - `src/embedding_profile/migration.py`: re-embed and swap.
+  - `src/embedding_profile/abort.py`: abort (Revision 14).
   - `src/embedding_profile/guard.py`: the tool-facing guard.
   - `src/embedding_profile/cli.py`: the CLI.
   - `src/tools/migration_tools.py`: the `migrate_embeddings` MCP tool.
@@ -71,7 +73,7 @@ class MigrationProgress:
     target: EmbedderIdentity
     phase: Literal["reembed", "swap"]
     owner_id: str
-    lease_age_seconds: float               # computed from Neo4j datetime() (N2)
+    lease_age_seconds: float | None        # seconds since the lease was last renewed, from Neo4j datetime(); None = unknown (N2, Revisions 10-11)
     entities_done: int; entities_total: int
     facts_done: int; facts_total: int
     last_error: str | None; last_error_at: datetime | None
@@ -88,7 +90,19 @@ class GroupStatus:
 async def ensure_schema(driver) -> None: ...
 async def get_group_status(driver, group_id, configured, *, probe: bool = False) -> GroupStatus: ...
 async def list_group_statuses(driver, configured, *, probe: bool = False) -> list[GroupStatus]: ...
-async def stamp(driver, embedder, group_id, identity, *, from_config: bool, force: bool = False) -> GroupStatus: ...
+@dataclass(frozen=True)
+class StampResult:                         # Revision 15
+    status: GroupStatus                    # after the write; unchanged on a dry run
+    sizes: list[int]
+    samples: int; min_cosine: float | None; median_cosine: float | None
+    sample_check: Literal["passed", "failed", "not_run", "skipped_no_vectors", "skipped_explicit_identity", "forced"]
+    written: bool
+    refusal: str | None                    # dry run only: the refusal a real run would raise (code and message)
+
+async def stamp(driver, embedder, group_id, identity, *, configured: EmbedderIdentity,
+                from_config: bool, force: bool = False, dry_run: bool = False,
+                size_timeout: float = 30.0,
+                before_write=None) -> StampResult: ...   # Revision 15; before_write is a test hook
 async def delete_group_records(driver, group_id) -> None: ...   # profile, shadows, leases
 
 # src/embedding_profile/guard.py
@@ -104,10 +118,19 @@ def invalidate(group_id: str | None = None) -> None: ...
 class WriteRefused(Exception): notice: str
 class MigrationBusy(Exception): notice: str
 class Superseded(Exception): ...
+class SwapInProgress(MigrationBusy): ...   # E13 (Revision 13)
+class DrainTimeout(Exception): ...         # E12 (Revision 13)
+class NothingToAbort(Exception): ...       # E7 (Revision 14)
+class CommunityNodesPresent(Exception): ... # E15 (Revision 14)
 
 @asynccontextmanager
 async def writer_lease(driver, group_id, configured, *, kind: Literal["add", "delete", "clear"]) -> AsyncIterator[None]: ...  # D9
+
+# src/embedding_profile/acquire.py (Revision 12)
 async def acquire_migration(driver, group_id, target, *, owner_id: str, takeover: bool = False) -> str: ...  # D10.1; returns migration_id
+
+# src/embedding_profile/abort.py (Revision 14)
+async def abort(driver, group_id, configured: EmbedderIdentity) -> GroupStatus: ...   # D10.6, Revision 14
 
 # src/embedding_profile/migration.py
 @dataclass
@@ -122,7 +145,6 @@ class MigrationPlan:
 async def plan(driver, embedder, group_id, target, *, estimate: bool) -> MigrationPlan: ...
 async def migrate(driver, embedder, group_id, target, *, owner_id: str, batch_size: int = 64,
                   takeover: bool = False) -> GroupStatus: ...
-async def abort(driver, group_id) -> GroupStatus: ...   # D10.6
 ```
 
 **MCP surface:**
@@ -150,7 +172,7 @@ Each invocation first prints the resolved embedder identity and the Neo4j URI, n
 **D1. Storage outside graphiti's nodes.** None of these labels is `:Entity`, `:Episodic`, `:Community` or `:Saga`, so graphiti's reads, searches, `properties(n) AS attributes` and its LLM dedup prompts never see them.
 
 - **`:EmbeddingProfile`** is one node per group:
-  - `{group_id, provider, model, dimension, status: 'active'|'migrating', updated_at, writer_seq}`;
+  - `{group_id, provider, model, dimension, status: 'active'|'migrating', writer_seq}` (Revision 15 drops `updated_at`: no reader needs it, and the migration fields carry their own timestamps);
   - while migrating, also `migration_id, target_provider, target_model, target_dimension, phase, owner_id, lease_until, migration_started_at, prior_provider, prior_model, prior_dimension`;
   - `last_error, last_error_at`.
 - **`:EmbeddingShadow`** is one node per pending vector: `{group_id, kind: 'node'|'edge', target_uuid, model, dimension, migration_id, vec}`. The `vec` property is written with `db.create.setNodeVectorProperty`.
@@ -169,6 +191,12 @@ Additionally:
 - **Provider:** recorded, never compared.
 - **Normalization** doesn't depend on provider: strip whitespace, lowercase, and drop a trailing `:latest`.
 - **Variants:** `qwen3-embedding:0.6b` is not `qwen3-embedding:0.6b-q8_0`. `stamp --force` is the explicit override.
+- **The dimension must be explicit (Revision 6).** `azure_openai` treats a missing `dimension` as the model's native length, which isn't known without an embed call. `identity_from_config` raises E17 instead of guessing or probing. Config load fails with E17 when the resolved embedder has no dimension, so the server never starts with an unknown identity. Ollama and OpenAI always resolve a dimension (code default or YAML), so only `azure_openai` without `dimension` is affected, which in practice is every Azure embedder user, because the shipped `azure_openai.yml` leaves it commented out.
+  - **Supersedes** the providers spec's "Azure keeps native length" rulings (`independent-llm-embedder-providers.md`, the `azure_openai` dimension row and the Zod N2 bullet in its dimension section, and the `azure_openai.yml embedder.dimension` row of its behavior-change table).
+  - **Where:** both loaders, `GraphitiEmbedderConfig.from_yaml_and_env` and `from_cli_and_env`, after CLI overrides are applied.
+  - **Value to set:** the model's **native** length (1536 for `text-embedding-3-small`, 3072 for `text-embedding-3-large`). Existing Azure groups hold native-length vectors; truncating to the native length changes nothing, and it is the only value under which `stamp --from-config` passes. The E17 message and the README say this.
+  - **Dead branch:** with E17, Azure always has a dimension, so the `embedding_dim is None` → `AzureOpenAIEmbedderClient` branch in `create_client` and its test in `tests/test_provider_clients.py` are removed; Azure is always built as `OpenAIEmbedder` over `AsyncAzureOpenAI`.
+  - **Shipped YAML:** `config/providers/azure_openai.yml` keeps `dimension` commented out (a committed value would be wrong for one of the two models) and its comment changes to "required; set it to the model's native length".
 
 **D3. Group state.** The state comes from the profile plus one existence query (any `Entity` with `name_embedding` or `RELATES_TO` with `fact_embedding` in the group). The size probe runs only for `status --probe` and `stamp`.
 
@@ -263,7 +291,7 @@ RETURN p, created, has_entity_vecs OR count(r) > 0 AS has_vectors
      - a clear that races a fresh acquire removes the profile, so the migrator fails with E16.
    - **Resolving the group:** `delete_episode(uuid)` and `delete_entity_edge(uuid)` resolve the target's `group_id` before entering `writer_lease`. If the uuid isn't found, they keep today's not-found error.
 3. **Lease creation.** In the same transaction, it creates `:EmbeddingWriterLease {lease_id, owner_id, kind, until: datetime() + duration('PT5M')}`.
-4. **Heartbeat (S3).** A background task renews `until` every 60 s, conditional on the lease still existing. If renewal fails, it logs an ERROR. **Residual risk (N2):** if renewal is impossible for more than 5 min (Neo4j unreachable, or the process suspended), a migration's drain may delete the lease while `add_episode` still runs. The only signal is the ERROR from step 5. This is accepted.
+4. **Heartbeat (S3).** A background task renews `until` every 60 s, conditional on the lease still existing. If renewal fails, it logs an ERROR. **Cadence (Revision 9):** if the conditional renewal matches no lease (it was deleted), the heartbeat logs exactly one ERROR and stops, because a deleted lease can never be renewed. If the renewal query itself fails (Neo4j unreachable), it logs one ERROR per failed tick and keeps trying. The write body is not interrupted in either case. **Residual risk (N2):** if renewal is impossible for more than 5 min (Neo4j unreachable, or the process suspended), a migration's drain may delete the lease while `add_episode` still runs. The only signal is the ERROR from step 5. This is accepted.
 5. **Exit.** In `finally`, it cancels the heartbeat and deletes the lease. For `kind='add'` and `kind='delete'`, it then re-reads the profile, and if the status or identity changed, it logs an ERROR naming the operation. `kind='clear'` skips the re-read, because the profile is deliberately gone (F2).
 6. **Refused episodes (N3).** When the queued `add_memory` closure gets `WriteRefused`, it logs an ERROR with the episode `name`, `source_description` and `group_id`, so the user can re-send it. The caller was already told "queued".
 
@@ -324,6 +352,7 @@ RETURN p, created, has_entity_vecs OR count(r) > 0 AS has_vectors
 **D11. Search fallback.**
 - **Config:** a deep copy of the recipe with only BM25 methods. The reranker is kept, unless it is MMR or cross-encoder, which become RRF. The fallback never calls the embedder.
 - **Multi-group calls:** if any group is not `match` or `new`, the whole call falls back, and the notice lists every such group.
+- **Scope checked (Revision 7):** the guard checks the groups the call actually searches, after the tool resolves `group_ids`. `None` becomes `[config.group_id]` when the server has a default group, so another group's state never affects that server's searches. `[]` (or `None` with no default group) searches every group, so every group in the database is checked; test 11 assumes no default group.
 - **Notice:** attached on every return path.
 - **`search_memory_facts`** switches from `client.search()` to `client.search_()` with an explicit `EDGE_HYBRID_SEARCH_RRF` (or `_NODE_DISTANCE`) config, so both tools build their config through one function.
 
@@ -363,6 +392,7 @@ RETURN p, created, has_entity_vecs OR count(r) > 0 AS has_vectors
 | E14 | CLI usage error, or a write without `--yes` | Exit 2 |
 | E15 | A Community node exists in the group | `migrate` refuses, naming the count |
 | E16 | A fenced transaction returns zero rows | `Superseded`; nothing more is written; exit 1 |
+| E17 | The resolved embedder has no dimension (`azure_openai` without `dimension`) | Config load fails naming the provider and telling the user to set `embedder.dimension` in `config/providers/azure_openai.local.yml` to the model's native length (1536 for `-3-small`, 3072 for `-3-large`); nothing starts |
 
 ## 5. Test Plan
 
@@ -377,6 +407,7 @@ The priority categories are **failure** (crash, resume, embedder errors) and **c
 2. Normalization: `nomic-embed-text` equals `NOMIC-embed-text:latest `, and `qwen3-embedding:0.6b` is not `…-q8_0`.
 3. All six states are derived (parametrized). `migrating` versus `stalled` is decided by `lease_until` against the `$now` override.
 4. Key regression: `unverified` at stored 1024 with configured 1024 stays `unverified`.
+4a. **E17 (Revision 6):** `identity_from_config` on an `azure_openai` config with `embedding_dim=None` raises E17. Each real loader (`from_yaml_and_env`, `from_cli_and_env`) given an Azure config with no `dimension` fails with a message naming `embedder.dimension` and "native length".
 
 ### Batch 2: storage isolation (D1) *(neo4j)*
 5. With shadows present, `EntityNode.get_by_uuid(...).attributes`, `EntityEdge.get_by_uuid(...).attributes` and graphiti `search_()` results contain no key containing `_embedding`.
@@ -387,7 +418,7 @@ The priority categories are **failure** (crash, resume, embedder errors) and **c
 8. The D4 table, parametrized over every cell for `add_memory`, deletes, `clear_graph`, `stamp`, `migrate` (including `--takeover` on `migrating` and a retarget on `stalled`) and `abort`, gives the listed outcome.
 9. Search on `mismatch` uses a BM25-only config, never calls `embedder.create`, and returns a notice starting `Tell the user:`.
 10. A notice is present on zero BM25 results and when the search raises.
-11. `group_ids=[]` and `None`, with one `unverified` group in the DB, both fall back.
+11. `group_ids=[]`, and `None` on a server with no default `group_id`, with one `unverified` group in the DB, both fall back. With a default `group_id` that is `match`, `None` does not fall back (Revision 7).
 12. `[match, unverified]` falls back, and the notice lists only the `unverified` group.
 13. A guard that raises gives BM25 plus refused writes and a WARNING (E11).
 14. Two calls within 30 s make one round trip, and `invalidate` forces a re-read.
@@ -402,6 +433,7 @@ The priority categories are **failure** (crash, resume, embedder errors) and **c
 17. **S2.** A group with vectors and no profile, where W runs with the cache bypassed: `WriteRefused` with the `unverified` notice, no profile created, and `add_episode` not called.
 18. **First write on a truly `new` group** creates one profile. Two concurrent first writes still create one.
 19. **S3.** A lease whose heartbeat runs past 5 min (`$now` advanced) remains unexpired. A lease whose heartbeat stopped expires, doesn't block acquire, and is deleted.
+19a. **Migration lease renewal during drain (Revision 8).** With a migration lease duration shorter than the drain (an injectable duration or the `$now` override), a migration still waiting on a live writer lease keeps the group `migrating`, never `stalled`, for the whole drain: the guard notice doesn't offer resume or abort, and a second `migrate` without `--takeover` and an `abort` both get E2.
 20. **Fenced delete.** `delete_entity_edge` during `migrating` returns E2, even when the cache says `match` (the cache is stale by injection).
 
 ### Batch 5: migration engine (D10) *(neo4j)*
@@ -433,6 +465,12 @@ The priority categories are **failure** (crash, resume, embedder errors) and **c
 39. The CLI prints the identity and the Neo4j URI, but never secrets. Writes without `--yes` exit 2. `migrate --dry-run` and `stamp --dry-run` issue only reads, apart from the embed calls for sampling.
 40. `--group` together with `--all`, or neither, exits 2.
 
+### Batch 8: default embedder switch (Revision 5)
+Lands last, after the guard exists, because it changes what an unconfigured install embeds with. A group written by the old default (`nomic-embed-text` at 768) then reads as `unverified` or `mismatch` and is protected by D4 and D11.
+41. With no `ollama.local.yml`, no CLI flag and no `OLLAMA_EMBEDDING_*` env var, the resolved Ollama embedder is `qwen3-embedding:0.6b` with dimension 1024, both from the code defaults and from the shipped `config/providers/ollama.yml`.
+42. The shipped `ollama.yml` has no `embedder.model_parameters`: the embedder goes through graphiti's OpenAI-compatible client on `/v1/embeddings` and never reads them, so the key misleads.
+43. Docs and example configs (`README.md`, `CLAUDE.md`, `config/README.md`, `docker-compose.yml`, `docker-compose.local.example.yml`) name `qwen3-embedding:0.6b` at 1024 as the default, and say that groups embedded with another model need `graphiti-memory-embeddings migrate`. Checked by review, not by a test.
+
 ### Outcome check (manual, with the user)
 0. **Preconditions:**
    - the providers spec is merged;
@@ -449,7 +487,6 @@ The priority categories are **failure** (crash, resume, embedder errors) and **c
 ## 6. Out of Scope
 
 - **qwen3 query instruction prefixes**, measured separately (user decision).
-- **Changing the default Ollama embedder** from `nomic-embed-text`.
 - **Post-swap rollback to the old vectors.** Migrating back replaces it.
 - **Ollama digest tracking.** Identity is by name.
 - **Cross-group parallel migration.** Also **Neo4j VECTOR indexes**: none exist, and if graphiti adds them, the swap must rebuild them.
@@ -481,3 +518,71 @@ The priority categories are **failure** (crash, resume, embedder errors) and **c
 - F4: the sample check covers entities and facts, and refuses with zero samples.
 - F5: `stamp --dry-run`.
 - N1–N4.
+
+**Revision 5 (2026-12-11, user decision, after ratification):**
+- The default Ollama embedder changes from `nomic-embed-text` (768) to `qwen3-embedding:0.6b` (1024) in this PR, as Batch 8 (tests 41–43). It was out of scope in Draft 4.
+- The unused `embedder.model_parameters` block is removed from the shipped `ollama.yml`.
+
+**Revision 6 (2026-12-11, lead decision at the Batch 1 red gate, Zod finding):**
+- D2: the dimension must be explicit. An `azure_openai` embedder without `dimension` fails config load with E17 (new), and test 4a covers it. This reverses the providers spec's ratified "Azure keeps native length" ruling (Zod review of Revision 6: approve with concerns, all five applied). Changed files add `config/providers/azure_openai.yml` (comment only), `src/config/embedder_config.py` and `tests/test_provider_clients.py`. Chosen over a startup probe (adds a network call and a failure mode at boot) and a native-size table (a deployment name isn't a model name).
+
+**Revision 7 (2026-12-11, lead decision at the Batch 3a red gate, raised by Ada):**
+- D11 and test 11: the guard checks the groups a call actually searches, after `group_ids` resolution, so a server's default group isn't put on keyword-only search by another group's state.
+
+**Revision 8 (2026-12-11, lead decision at the Batch 4a green gate, Zod finding):**
+- Test 19a: D10.1 already requires the migration's own lease to be renewed while it drains writer leases, but no test covered it. Without renewal, a drain longer than the 2-minute lease made the group read `stalled` while its migrator was alive, so the guard offered resume or abort and D4 allowed both.
+
+**Revision 9 (2026-12-11, lead decision at the Batch 4b red gate, Zod finding):**
+- D9 step 4: heartbeat logging cadence. A lease found deleted gives one ERROR and the heartbeat stops; a failing renewal query logs per tick and retries. The write body continues in both cases.
+
+**Revision 10 (2026-12-12, lead decision at the Batch 5a2 red gate, Zod finding):**
+- `MigrationProgress.lease_age_seconds` is the seconds since the migration lease was last renewed, not the seconds since it lapsed. The profile stores `lease_renewed_at = datetime()`, set by acquire and by every fenced or drain renewal; the age is `datetime() - lease_renewed_at` on Neo4j's clock. A healthy live migration shows a few seconds, a dying one a growing number, and a stalled one an age above the lease length. `lease_renewed_at` is removed with the other migration fields at the flip, at abort and by `clear_graph`.
+
+**Revision 11 (2026-12-12, lead decision after the Batch 5a2 green gate, Zod finding):**
+- A missing renewal time must never read as a healthy lease. When `lease_renewed_at` is absent, the age is measured from `migration_started_at`, which can only overstate it. When both are absent, `lease_age_seconds` is `None` and the stalled notice reads "lease age unknown". `MigrationProgress.lease_age_seconds` widens to `float | None`. A default on a health or freshness value leans toward "unknown" or the unsafe side, never toward the ideal value.
+
+**Revision 12 (2026-12-12, lead decision at the Batch 5b red gate):**
+- `acquire_migration` moves from `leases.py` to a new `src/embedding_profile/acquire.py`, a pure move to keep `leases.py` under the 400-line split point. Its signature and behaviour are unchanged.
+- `migrate` gains keyword-only test injection points: `before_batch(i)`, `before_swap_batch(i)`, `before_flip()`, `cache_window_seconds` (default 35) and `sleep` (default `asyncio.sleep`). They exist so tests can pause or clock the engine deterministically; the tool and CLI never pass them.
+- Build order only: the same-target resume of a stalled migration (keeping `migration_id` and `migration_started_at`) and the phase dispatch land in Batch 5b, because tests 22 and 23 need a rerun to resume. Takeover, retarget, the drain timeout (E12) and the owner check on the drain renewal stay in Batch 5c.
+
+**Revision 13 (2026-12-12, lead decision at the Batch 5c green gate, Zod finding):**
+- `last_error` and `last_error_at` describe the run that currently owns the migration. Any acquire that takes ownership (resume of a stalled lease, takeover, or retarget) clears both in the same transaction, because the new run has not failed. The flip and abort remove them with the other migration fields. The failure itself is still logged when it happens (E3), so clearing the field loses no record. Tests pin the clear for resume, takeover and retarget.
+- A run that ends in failure releases its lease at once. When the engine records an embedder failure (E3), or acquire gives up on the drain (E12), the same fenced transaction sets `lease_until = datetime()`. The group then reads `stalled` immediately, so the operator can rerun `migrate` to resume without waiting out the 2-minute lease. Tests pin both cases.
+- Names and boundaries from Batch 5c: E13 raises `SwapInProgress` (a `MigrationBusy`), and E12 raises `DrainTimeout`. E12 records no `last_error`, because no embedder failed; it only releases the lease. `acquire_migration` gains a keyword-only `after_lock` test hook beside `migrate`'s. Lease release on failure covers E3 and E12 only. Any other failure during a run, such as a Neo4j error mid-swap, leaves the lease to lapse after 2 minutes, as a crashed process would.
+
+**Revision 14 (2026-12-12, lead decision at the Batch 5d red gate):**
+- `abort` takes the configured identity, because the `GroupStatus` it returns is derived against it: `abort(driver, group_id, configured)`. It takes no `owner_id`. D4 already says a live migration is never aborted, not even by its owner: stop the owner, then abort once the group reads `stalled`. Under Revision 13 a failed run releases its lease, so its group is abortable at once.
+- `abort` lives in `src/embedding_profile/abort.py`. It locks the profile before reading it, refuses with E7 (`NothingToAbort`), E2 or E13 without changing anything, and calls `guard.invalidate(group_id)` only after a successful commit. E15 raises `CommunityNodesPresent` when the group holds one or more Community nodes, counted before acquire. E9 returns the group's status without writing.
+
+**Revision 15 (2026-12-12, lead decision before the Batch 6 red):**
+- `stamp` returns a `StampResult`, because a `GroupStatus` can't carry the sizes and sample statistics D5 says the output reports, and it takes `dry_run` for F5. Refusals are exceptions: `SizeContradiction` (E5), `SamplesMismatch` (E5b), `IdentityConflict` (E8) and `SizeQueryTimeout` (E10). E2 reuses `MigrationBusy`.
+- "No samples to verify" (E5b) applies only to a group that holds vectors. A `new` group has none, so there is nothing to contradict: D4 lets it be stamped, the size and sample checks are skipped, and `sample_check` reads `skipped_no_vectors`. A group whose vectors all sit on items with empty text still gets E5b, as test 34 says.
+- **New group with `--from-config`:** it stamps with `sample_check = skipped_no_vectors`, as above. There is nothing to verify, and D4 allows it.
+- **Dry run on a failing verdict:** `dry_run=True` never raises the check refusals E5, E5b, E8 or E10. It returns the `StampResult`, with every statistic it gathered, `written = False` and `refusal` set to the code and message a real run would raise. This is what the outcome check's S7 calibration needs: the qwen dry run must print its minimum even though the verdict is a refusal. E2 (a migrating or stalled group) still raises, because no check runs there.
+- **Explicit identity equal to the configured one:** it samples, exactly as `--from-config` does. An embedder is available, and skipping would make `--model/--dimension` a quiet bypass of S7. Only an explicit identity that differs from the configured one skips sampling, with `sample_check = skipped_explicit_identity`.
+- **"Existence" in the N1 re-read (test 35a):** whether the group holds vectors, the D3 existence query. The re-read compares `writer_seq`, the profile status (absent counts as a status) and vector existence, and any change gives E2 "group changed during stamp".
+- `stamp` also takes the configured identity, which the explicit-identity rulings compare against, and a keyword-only `before_write` test hook that runs between validation and the lock-first write (test 35a). Its size query runs in an explicit transaction with a timeout, never through `execute_query`: the driver retries transient errors there for up to 30 s, which would turn E10 into a silent wait.
+- On a dry run that would be refused, `sample_check` reads `failed` when sampling ran and refused (E5b), and `not_run` when an earlier refusal stopped it before sampling (E5, E8, E10).
+- **Refusal order.** `stamp` checks in this order and stops at the first refusal: E2 (the group is `migrating` or `stalled`), then E8 (a stored identity differs from the one being stamped, unless `--force`), then E10 (the size query timed out), then E5 (sizes), then E5b (samples). E8 comes before the size query because it needs only the profile read, it is the more fundamental mistake, and it spares an unbounded query whose answer cannot change the outcome. `--force` skips E8, E10, E5 and E5b but never E2. A dry run reports the first refusal in this order.
+- `configured` is keyword-only, and `size_timeout` (default 30 s, the E10 bound) is a keyword parameter so tests can shorten it.
+- A sampled vector whose length differs from the stored one is E5b: a vector of another length cannot have come from the configured model. The message names both lengths. A dry run reports it in `refusal` like any other E5b.
+
+### Revision 16: the MCP tool (Batch 7a)
+- **State before the dialog.** `migrate_embeddings(confirm=True)` reads the group's state before eliciting, so a human is never asked to approve something that cannot run: it refuses exactly what `migrate` (without `--takeover`) would refuse, in `migrate`'s own order: E9 (`match` or `new`, "nothing to migrate"), E15 (Community nodes), E2 (a live `migrating` group, with the guard notice), E13 (a retarget while a stalled migration is in its swap phase). A `stalled` group otherwise goes to the dialog, which says whether the run resumes (same target) or restarts for the configured target, as D4 allows. The tool never takes over a live migration; that stays a CLI `--takeover`. This pre-check is advisory: `migrate` still enforces every refusal itself when the queued closure runs.
+- **`plan(..., estimate=True)`** embeds up to `sample` texts (default 8), times them with an injected monotonic clock and extrapolates over the total. It only reads and embeds; it writes nothing. With `estimate=False`, `estimated_seconds` is None. The tool's `confirm=False` path uses `estimate=False`.
+- **Response model.** The plan is returned as a pydantic `MigrationPlanResponse` beside `StatusResponse`.
+- **Server instance id.** `owner_id` is a uuid generated once per server process. A stable id would let a restarted process treat a dead predecessor's lease as its own; recovery after a crash goes through lease expiry and resume instead.
+- **Check order.** The state checks run first, in the order `migrate` itself uses, then the capability check (E6), then the dialog. When nothing can run, the honest answer is the state, whatever the client; E6's remedy (the CLI) would only hit the same refusal.
+- **Strict consent.** `ConfirmMigration` is `strict=True`: only a JSON boolean `true` counts. An accept without content, or with content that fails validation, makes `ctx.elicit` raise; the tool catches that, enqueues nothing and returns an ErrorResponse saying the migration was not started.
+- **Run-time refusals are visible.** The closure runs later than the tool returns, so `migrate` can still refuse (E2 from a concurrent takeover, E13, E15). The closure catches the refusal, logs one ERROR naming it, and records it in a per-process map `group_id -> {code, message, at}`. `get_status` shows that map as `details.embeddings_tool_runs`. The tool clears the group's entry when it enqueues a new run, so the map only ever shows the refusal of the most recent tool run; a run that completes leaves no entry. It is not written to the profile: the profile belongs to whoever holds the lease, and a live owner never holds an error (Revision 13).
+- **E11 in `get_status`.** If the group listing fails, `details.embeddings` is omitted, a WARNING is logged, and `details.embeddings_notice` reads "embedder state unknown: <reason>".
+- **Signatures.** `plan(driver, embedder, group_id, target, *, estimate: bool, sample: int = 8, clock=time.monotonic) -> MigrationPlan`; `sample` and `clock` are test seams, and a zero total gives `estimated_seconds = 0.0` with no embed calls. The tool is `migrate_embeddings(group_id: str, confirm: bool = False, *, ctx: Context)`, and `ctx` is not part of the exposed schema. An empty `group_id` is refused.
+
+### Revision 17: the CLI (Batch 7b)
+- **Exit codes.** 0 = done or nothing to do (including E9). 2 = refused, nothing written: E2, E5, E5b, E7, E8, E10, E13, E14, E15, E17, a usage error, a write without `--yes`, and `--yes` with `--dry-run`. 1 = failed while running: E3, E12, E16, and any unexpected exception, reported as one stderr line without a traceback.
+- **`--all`.** Groups run one after another. A per-group refusal is reported and the run continues; a run-time failure stops the remaining groups. Groups with nothing to do are reported as skipped and count as 0: `match` and `new` for `migrate`, anything but `unverified` for `stamp`. A live `migrating` group under `migrate --all` is skipped and reported. `--takeover` with `--all` exits 2. The final code is 1 if any group failed at run time, else 2 if any was refused, else 0.
+- **Dry runs.** `stamp --dry-run` prints the full `StampResult`, then exits 2 if its verdict is a refusal and 0 otherwise, so scripts can tell pass from fail while S7 still gets the minimum. `migrate --dry-run --yes` is a dry run: `--dry-run` wins and nothing is written. `stamp --yes --dry-run` exits 2, because the two are mutually exclusive.
+- **Identity line.** Printed as `provider model@dimension` and the Neo4j URI with any credentials stripped.
+- **Configuration.** The CLI resolves the embedder through the same provider-selection and embedder-config path as the server, without requiring LLM credentials, and a test pins that both resolve the same identity. It runs `ensure_schema` before any write.
+- **Error lines carry the code.** Every refusal or failure the CLI reports is one stderr line that starts with its error code, as a dry run's `refusal` does: for example `E5b: stored vectors were not written by …`. Unexpected exceptions use `error:` instead of a code.

@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-MCP server (`montesmakes.graphiti-memory` on PyPI) that exposes [graphiti-core](https://github.com/getzep/graphiti) temporal knowledge graphs as agent memory. Backed by Neo4j (5.26+); LLM + embeddings default to **Ollama** (`gemma4:12b`, `nomic-embed-text`), with OpenAI / Azure OpenAI as alternatives. Python 3.10+ (tooling targets 3.13), managed with `uv`.
+MCP server (`montesmakes.graphiti-memory` on PyPI) that exposes [graphiti-core](https://github.com/getzep/graphiti) temporal knowledge graphs as agent memory. Backed by Neo4j (5.26+); LLM + embeddings default to **Ollama** (`gemma4:12b`, `qwen3-embedding:0.6b` at 1024 dimensions; groups embedded with another model need `graphiti-memory-embeddings migrate`), with OpenAI / Azure OpenAI as alternatives. Python 3.10+ (tooling targets 3.13), managed with `uv`.
 
 ## Commands
 
@@ -32,6 +32,7 @@ uv run python src/graphiti_mcp_server.py --transport stdio --group-id my-project
 uv run python src/graphiti_mcp_server.py --transport sse --port 8021   # default transport is sse, port 8020
 just start <group_id>            # docker-compose.local.yml service graphiti-mcp-<group_id>
 just logs|stop|restart <group_id>
+just embeddings status|stamp|migrate|abort ...   # embedder migration CLI (graphiti-memory-embeddings)
 ```
 
 ## Architecture
@@ -43,7 +44,7 @@ just logs|stop|restart <group_id>
 **Episode ingestion is async and per-group serialized** — `add_memory` returns immediately and enqueues a closure into `utils/queue_utils.episode_queues[group_id]`; one worker task per `group_id` (`process_episode_queue`) processes them sequentially to avoid graph write races. Errors inside a queued episode are logged, not returned to the caller. `SEMAPHORE_LIMIT` env (default 10) bounds graphiti's LLM concurrency.
 
 **Configuration hierarchy** (`src/config_loader.py`, `src/config/*`, YAML in `config/`):
-- Provider settings (models, URLs, temperature, `model_parameters`): code defaults → `config/providers/<provider>.yml` → `config/providers/<provider>.local.yml` → CLI args. **Provider settings are intentionally not overridable via env vars** — use `*.local.yml` overrides. Choosing *which* provider a role uses (`LLM_PROVIDER`, `EMBEDDER_PROVIDER`, `--llm-provider`, `--embedder-provider`) is not a provider setting and may come from env or CLI.
+- Provider settings (models, URLs, temperature, `model_parameters`): code defaults → `config/providers/<provider>.yml` → `config/providers/<provider>.local.yml` (deep-merged) → CLI args. Use `*.local.yml` for personal settings. **Some keys also have env overrides that win over the YAML** (`OLLAMA_LLM_MODEL`, `OLLAMA_EMBEDDING_MODEL`, `OLLAMA_EMBEDDING_DIM`, `OLLAMA_BASE_URL`, `LLM_TEMPERATURE`, `LLM_MAX_TOKENS`, `OPENAI_BASE_URL`, `EMBEDDING_DIM`; see `src/config/*_config.py`), so a stale value in `.env` silently beats `ollama.yml`; Docker passes settings this way. Choosing *which* provider a role uses (`LLM_PROVIDER`, `EMBEDDER_PROVIDER`, `--llm-provider`, `--embedder-provider`) is not a provider setting and may come from env or CLI.
 - Everything else (Neo4j, server, secrets like `OPENAI_API_KEY`, `NEO4J_*`): defaults → YAML → env vars → CLI.
 - `config/README.md` documents the YAML schema and supported Ollama `model_parameters`.
 

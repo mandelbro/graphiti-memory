@@ -12,6 +12,9 @@ from typing import TYPE_CHECKING
 from graphiti_core import Graphiti
 from graphiti_core.utils.maintenance.graph_data_operations import clear_data
 
+from src.embedding_profile import guard
+from src.embedding_profile.profile import ensure_schema, identity_from_config
+
 if TYPE_CHECKING:
     from src.config import GraphitiConfig
 
@@ -141,7 +144,7 @@ async def initialize_graphiti(
 ) -> Graphiti:
     """Initialize the Graphiti client with the configured settings."""
     # Import tools here to avoid circular imports
-    from src.tools import management_tools, memory_tools
+    from src.tools import management_tools, memory_tools, migration_tools
     from src.tools import search_tools as search_tools_module
 
     try:
@@ -174,6 +177,7 @@ async def initialize_graphiti(
         # Initialize the graph database with Graphiti's indices
         assert graphiti_client is not None
         await graphiti_client.build_indices_and_constraints()
+        await ensure_schema(graphiti_client.driver)
         logger.info("Graphiti client initialized successfully")
 
         # Log configuration details for transparency
@@ -213,6 +217,8 @@ async def initialize_graphiti(
         memory_tools.set_globals(graphiti_client, config)
         search_tools_module.set_globals(graphiti_client, config)
         management_tools.set_globals(graphiti_client, config)
+        migration_tools.set_globals(graphiti_client, config)
+        guard.configure(graphiti_client.driver, identity_from_config(config.embedder))
 
         return graphiti_client
 

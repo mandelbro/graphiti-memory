@@ -148,7 +148,8 @@ CASES = [
     # managed identity is a second AsyncAzureOpenAI call site; D7 forbids a second path
     ("azure_openai", "llm", "AsyncAzureOpenAI", "", True),
     ("azure_openai", "embedder", "AsyncAzureOpenAI", "dimension: 1536\n", True),
-    ("azure_openai", "embedder", "AsyncAzureOpenAI", "", True),
+    # E17 (Revision 6): an azure embedder without a dimension no longer loads, so its no-dimension
+    # managed-identity case was removed; the dim case above covers the same client path.
 ]
 CASE_IDS = [
     "openai-llm",
@@ -157,7 +158,6 @@ CASE_IDS = [
     "azure-embedder",
     "azure-llm-managed-identity",
     "azure-embedder-dim-managed-identity",
-    "azure-embedder-managed-identity",
 ]
 
 

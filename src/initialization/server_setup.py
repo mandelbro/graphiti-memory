@@ -12,6 +12,10 @@ from typing import TYPE_CHECKING
 
 from mcp.server.fastmcp import FastMCP
 
+from src.config.embedder_config import (
+    DEFAULT_EMBEDDER_MODEL,
+    DEFAULT_OLLAMA_EMBEDDING_DIM,
+)
 from src.config.provider_selection import VALID_PROVIDERS
 
 from ..utils.initialization_state import initialization_manager
@@ -23,7 +27,6 @@ if TYPE_CHECKING:
 # Default model configurations
 DEFAULT_LLM_MODEL = "deepseek-r1:7b"
 SMALL_LLM_MODEL = "deepseek-r1:7b"
-DEFAULT_EMBEDDER_MODEL = "nomic-embed-text"
 
 logger = logging.getLogger(__name__)
 
@@ -115,7 +118,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--ollama-embedding-dim",
         type=int,
-        help="Ollama embedding dimension (default: 768)",
+        help=f"Ollama embedding dimension (default: {DEFAULT_OLLAMA_EMBEDDING_DIM})",
     )
     return parser
 

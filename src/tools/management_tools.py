@@ -11,6 +11,8 @@ from graphiti_core.edges import EntityEdge
 
 # Import configuration types
 from src.config import GraphitiConfig
+from src.embedding_profile import guard
+from src.embedding_profile.profile import list_group_statuses
 
 # Import response models from the models package
 from src.models.response_models import (
@@ -18,6 +20,7 @@ from src.models.response_models import (
     ErrorResponse,
     StatusResponse,
 )
+from src.tools import migration_tools
 
 # Import utilities from the utils package
 from src.utils.formatting_utils import format_fact_result
@@ -133,6 +136,49 @@ async def get_episodes(
         return ErrorResponse(error=f"Error getting episodes: {error_msg}")
 
 
+def _identity(identity) -> str | None:
+    return None if identity is None else str(identity)
+
+
+def _embedding_row(status) -> dict[str, Any]:
+    progress = status.migration
+    return {
+        "group_id": status.group_id,
+        "state": status.state,
+        "stored": _identity(status.stored),
+        "configured": _identity(status.configured),
+        "stored_dimensions": list(status.stored_dimensions),
+        "migration": None
+        if progress is None
+        else {
+            "migration_id": progress.migration_id,
+            "target": str(progress.target),
+            "phase": progress.phase,
+            "owner_id": progress.owner_id,
+            "lease_age_seconds": progress.lease_age_seconds,
+            "entities_done": progress.entities_done,
+            "entities_total": progress.entities_total,
+            "facts_done": progress.facts_done,
+            "facts_total": progress.facts_total,
+            "last_error": progress.last_error,
+            "last_error_at": None
+            if progress.last_error_at is None
+            else progress.last_error_at.isoformat(),
+        },
+    }
+
+
+async def _embedding_details(client: Graphiti) -> dict[str, Any]:
+    details: dict[str, Any] = {"embeddings_tool_runs": dict(migration_tools.tool_runs)}
+    try:
+        statuses = await list_group_statuses(client.driver, guard.configured_identity())
+        details["embeddings"] = [_embedding_row(s) for s in statuses]
+    except Exception as exc:  # E11: the server is fine, the embedder state is unknown
+        logger.warning("could not read the embedder state of the groups: %s", exc)
+        details["embeddings_notice"] = f"embedder state unknown: {exc}"
+    return details
+
+
 async def get_status() -> StatusResponse:
     """Get the status of the Graphiti MCP server and Neo4j connection."""
     global graphiti_client
@@ -158,7 +204,9 @@ async def get_status() -> StatusResponse:
         await client.driver.client.verify_connectivity()  # type: ignore
 
         return StatusResponse(
-            status="ok", message="Graphiti MCP server is running and connected to Neo4j"
+            status="ok",
+            message="Graphiti MCP server is running and connected to Neo4j",
+            details=await _embedding_details(client),
         )
     except Exception as e:
         error_msg = str(e)

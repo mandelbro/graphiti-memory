@@ -61,6 +61,10 @@ typecheck:
 @test-oauth:
 	{{UV}} run pytest tests/test_oauth_simple.py --cov=src/oauth_wrapper --cov-report=term-missing
 
+# Embedding profile CLI: just embeddings status | stamp | migrate | abort ...
+@embeddings *args:
+	{{UV}} run graphiti-memory-embeddings {{args}}
+
 # Clean build/test artifacts
 clean:
 	find . -type f -name "*.pyc" -delete

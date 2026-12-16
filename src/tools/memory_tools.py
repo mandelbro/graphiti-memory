@@ -18,6 +18,9 @@ from graphiti_core.nodes import EpisodeType, EpisodicNode
 from graphiti_core.utils.maintenance.graph_data_operations import clear_data
 
 from src.config import GraphitiConfig
+from src.embedding_profile import guard
+from src.embedding_profile.leases import WriteRefused, writer_lease
+from src.embedding_profile.profile import delete_group_records
 from src.models import ENTITY_TYPES, ErrorResponse, SuccessResponse
 from src.utils import episode_queues, process_episode_queue, queue_workers
 from src.utils.initialization_state import initialization_manager
@@ -137,6 +140,12 @@ async def add_memory(
         # The Graphiti client expects a str for group_id, not Optional[str]
         group_id_str = str(effective_group_id) if effective_group_id is not None else ""
 
+        # Call-time fast-fail on the cached guard; the lease below is the real, uncached gate.
+        # @TODO an empty group id expands to every group (D8); check it as a literal group.
+        decision = await guard.check_groups([group_id_str])
+        if not decision.allow_write:
+            return ErrorResponse(error=decision.notice or "", notice=decision.notice)
+
         # We've already checked that graphiti_client is not None above
         # This assert statement helps type checkers understand that graphiti_client is defined
         assert graphiti_client is not None, "graphiti_client should not be None here"
@@ -156,19 +165,32 @@ async def add_memory(
                 # Use all entity types if use_custom_entities is enabled, otherwise use empty dict
                 entity_types = ENTITY_TYPES if config.use_custom_entities else {}
 
-                await client.add_episode(
-                    name=name,
-                    episode_body=episode_body,
-                    source=source_type,
-                    source_description=source_description,
-                    group_id=group_id_str,  # Using the string version of group_id
-                    uuid=uuid,
-                    reference_time=datetime.now(UTC),
-                    entity_types=entity_types,
-                )
+                async with writer_lease(
+                    client.driver,
+                    group_id_str,
+                    guard.configured_identity(),
+                    kind="add",
+                ):
+                    await client.add_episode(
+                        name=name,
+                        episode_body=episode_body,
+                        source=source_type,
+                        source_description=source_description,
+                        group_id=group_id_str,  # Using the string version of group_id
+                        uuid=uuid,
+                        reference_time=datetime.now(UTC),
+                        entity_types=entity_types,
+                    )
                 logger.info(f"Episode '{name}' added successfully")
 
                 logger.info(f"Episode '{name}' processed successfully")
+            except WriteRefused as refused:
+                # N3: the caller was already told "queued", so the skip must be findable.
+                logger.error(
+                    f"Episode '{name}' (source_description: '{source_description}') for "
+                    f"group_id {group_id_str} was NOT stored; re-send it once the group is "
+                    f"writable. {refused.notice}"
+                )
             except Exception as e:
                 error_msg = str(e)
                 logger.error(
@@ -221,11 +243,18 @@ async def delete_entity_edge(uuid: str) -> SuccessResponse | ErrorResponse:
 
         # Get the entity edge by UUID
         entity_edge = await EntityEdge.get_by_uuid(client.driver, uuid)
-        # Delete the edge using its delete method
-        await entity_edge.delete(client.driver)
+        async with writer_lease(
+            client.driver,
+            entity_edge.group_id,
+            guard.configured_identity(),
+            kind="delete",
+        ):
+            await entity_edge.delete(client.driver)
         return SuccessResponse(
             message=f"Entity edge with UUID {uuid} deleted successfully"
         )
+    except WriteRefused as refused:
+        return ErrorResponse(error=refused.notice, notice=refused.notice)
     except Exception as e:
         error_msg = str(e)
         logger.error(f"Error deleting entity edge: {error_msg}")
@@ -257,9 +286,16 @@ async def delete_episode(uuid: str) -> SuccessResponse | ErrorResponse:
 
         # Get the episodic node by UUID - EpisodicNode is already imported at the top
         episodic_node = await EpisodicNode.get_by_uuid(client.driver, uuid)
-        # Delete the node using its delete method
-        await episodic_node.delete(client.driver)
+        async with writer_lease(
+            client.driver,
+            episodic_node.group_id,
+            guard.configured_identity(),
+            kind="delete",
+        ):
+            await episodic_node.delete(client.driver)
         return SuccessResponse(message=f"Episode with UUID {uuid} deleted successfully")
+    except WriteRefused as refused:
+        return ErrorResponse(error=refused.notice, notice=refused.notice)
     except Exception as e:
         error_msg = str(e)
         logger.error(f"Error deleting episode: {error_msg}")
@@ -287,8 +323,18 @@ async def clear_graph(group_id: str | None = None) -> SuccessResponse | ErrorRes
 
     try:
         client = cast(Graphiti, graphiti_client)
-        await clear_data(client.driver, group_ids=[target])
+        async with writer_lease(
+            client.driver, target, guard.configured_identity(), kind="clear"
+        ) as lease:
+            await clear_data(client.driver, group_ids=[target])
+            # Last: until the data is gone the profile keeps describing it (S2). The heartbeat
+            # stops first, because the records include the lease row it would renew (F2).
+            await lease.stop_heartbeat()
+            await delete_group_records(client.driver, target)
+        guard.invalidate(target)
         return SuccessResponse(message=f"Cleared all data for group '{target}'")
+    except WriteRefused as refused:
+        return ErrorResponse(error=refused.notice, notice=refused.notice)
     except Exception as e:
         error_msg = str(e)
         logger.error(f"Error clearing group '{target}': {error_msg}")

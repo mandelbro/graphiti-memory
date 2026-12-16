@@ -4,11 +4,13 @@ Previously it called graphiti's clear_data(driver) with no group filter, which w
 every group sharing the Neo4j instance.
 """
 
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from src.embedding_profile import guard
 from src.models import ErrorResponse, SuccessResponse
 from src.tools import memory_tools
 
@@ -25,6 +27,16 @@ def clear_data(monkeypatch) -> AsyncMock:
     fake = AsyncMock(name="clear_data")
     fake.driver = driver
     monkeypatch.setattr(memory_tools, "clear_data", fake)
+
+    # The lease and record cleanup are covered against Neo4j (test_clear_graph_embedding_neo4j);
+    # here they are stubs so that these tests keep pinning only the group scoping.
+    @asynccontextmanager
+    async def no_lease(driver, group_id, configured, *, kind):
+        yield SimpleNamespace(stop_heartbeat=AsyncMock())
+
+    monkeypatch.setattr(memory_tools, "writer_lease", no_lease)
+    monkeypatch.setattr(memory_tools, "delete_group_records", AsyncMock())
+    monkeypatch.setattr(guard, "configured_identity", Mock(name="identity"))
     return fake
 
 
