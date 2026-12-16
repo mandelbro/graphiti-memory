@@ -154,3 +154,11 @@ def test_the_mcp_dependency_stays_on_the_1x_api():
     mcp = next(dep for dep in deps if dep.split(">")[0].split("<")[0].strip() == "mcp")
 
     assert "<2" in mcp.replace(" ", "")
+
+
+def test_the_package_reports_the_version_it_was_built_as():
+    import src
+
+    version = tomllib.loads((REPO / "pyproject.toml").read_text())["project"]["version"]
+
+    assert src.__version__ == version
